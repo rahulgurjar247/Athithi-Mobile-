@@ -12,7 +12,7 @@ import Constants from 'expo-constants';
 export const USE_LOCAL_IN_DEV = false;
 
 export const LIVE_API_ORIGIN = 'https://athithi-backend.onrender.com';
-export const LIVE_WEB_ORIGIN = 'https://athithi-frontend.vercel.app';
+export const LIVE_WEB_ORIGIN = 'https://athithi.alphacomrade.in';
 
 const getLocalHostIp = (): string => {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
