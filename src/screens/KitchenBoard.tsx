@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, Vibration } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
-import { api, HOST_IP, getActiveHotelId, getAuthToken } from '../api';
+import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
 import { showToast } from '../../App';
 import { useAppTheme } from '../theme';
 
@@ -72,8 +72,8 @@ export default function KitchenBoard() {
     fetchOrders();
 
     // Socket.IO realtime connection
-    const socket = io(`http://${HOST_IP}:5000`, {
-      transports: ['websocket'],
+    const socket = io(API_ORIGIN, {
+      transports: ['websocket', 'polling'],
       auth: { token: getAuthToken() },
       reconnectionAttempts: 5,
       reconnectionDelay: 2000,

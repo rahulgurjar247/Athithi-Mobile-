@@ -5,7 +5,7 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
-import { api, HOST_IP, getActiveHotelId, getAuthToken } from '../api';
+import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
 import { showToast } from '../../App';
 import ManualOrderModal from '../components/ManualOrderModal';
 import { useAppTheme } from '../theme';
@@ -130,8 +130,8 @@ export default function TableView() {
   useEffect(() => {
     fetchTables();
 
-    const socket = io(`http://${HOST_IP}:5000`, {
-      transports: ['websocket'],
+    const socket = io(API_ORIGIN, {
+      transports: ['websocket', 'polling'],
       auth: { token: getAuthToken() },
       reconnectionAttempts: 5,
     });

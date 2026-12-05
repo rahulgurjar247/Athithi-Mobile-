@@ -6,17 +6,11 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { api, HOST_IP } from '../api';
+import { api, getImageUrl } from '../api';
 import { showToast } from '../../App';
 import { useAppTheme } from '../theme';
 
-export const getImageUrl = (url?: string) => {
-  if (!url) return '';
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
-    return url;
-  }
-  return `http://${HOST_IP}:5000${url.startsWith('/') ? '' : '/'}${url}`;
-};
+export { getImageUrl };
 
 export default function AdminMenu() {
   const { colors } = useAppTheme();

@@ -1,50 +1,14 @@
 import axios from 'axios';
-import { Platform, NativeModules } from 'react-native';
-import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
+import { API_BASE_URL, API_ORIGIN, HOST_IP, WEB_ORIGIN, getImageUrl } from './config';
 
-// Dynamically determine host IP address for Expo / Mobile devices
-const getHostIp = () => {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    return window.location.hostname || 'localhost';
-  }
+export { API_BASE_URL, API_ORIGIN, HOST_IP, WEB_ORIGIN, getImageUrl };
 
-  // 1. Try to get IP from Expo Constants (hostUri in Expo Go is typically <ip>:<port>)
-  try {
-    const hostUri = Constants.expoConfig?.hostUri 
-      || (Constants as any)?.manifest?.debuggerHost 
-      || (Constants as any)?.manifest2?.extra?.expoGo?.debuggerHost;
-    if (hostUri) {
-      const ip = hostUri.split(':')[0];
-      if (ip) return ip;
-    }
-  } catch (e) {
-    // ignore
-  }
-
-  // 2. Try to get IP from Expo / Metro packager script URL
-  try {
-    const scriptURL = NativeModules?.SourceCode?.scriptURL;
-    if (scriptURL) {
-      const parsed = scriptURL.split('://')[1]?.split('/')[0]?.split(':')[0];
-      if (parsed) return parsed;
-    }
-  } catch (e) {
-    // ignore
-  }
-
-  // 3. Default to current local network IP of the dev machine
-  return '10.202.115.216';
-};
-
-export const HOST_IP = getHostIp();
-export const API_BASE_URL = `http://${HOST_IP}:5000/api`;
-
-console.log(`📱 [MOBILE API CONFIG] Configured API Base URL: ${API_BASE_URL} (Host: ${HOST_IP})`);
+console.log(`📱 [MOBILE API CONFIG] Configured API Base URL: ${API_BASE_URL}`);
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 10000,
+  timeout: 30000,
   withCredentials: true,
 });
 

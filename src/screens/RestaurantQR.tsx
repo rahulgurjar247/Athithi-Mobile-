@@ -2,13 +2,12 @@ import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Share } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { Feather } from '@expo/vector-icons';
-import { HOST_IP } from '../api';
+import { WEB_ORIGIN } from '../api';
 import { useAppTheme } from '../theme';
 
 export default function RestaurantQR({ hotelId }: { hotelId: string }) {
   const { colors } = useAppTheme();
-  // Using laptop's local IP for testing so phone can scan it
-  const qrUrl = `http://${HOST_IP}:5173/m/${hotelId}`;
+  const qrUrl = `${WEB_ORIGIN}/m/${hotelId}`;
 
   const onShare = async () => {
     try {
