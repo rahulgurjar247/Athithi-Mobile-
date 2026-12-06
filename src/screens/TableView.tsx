@@ -6,8 +6,9 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
 import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import ManualOrderModal from '../components/ManualOrderModal';
+import SettleBillModal from '../components/SettleBillModal';
 import { useAppTheme } from '../theme';
 
 type OrderStatus = 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'SERVED' | 'CANCELLED';
@@ -96,7 +97,7 @@ const NEXT_STAGE: Partial<Record<OrderStatus, { label: string; next: OrderStatus
   READY:     { label: 'Mark Served', next: 'SERVED', color: '#15803d' },
 };
 
-export default function TableView() {
+export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter' }) {
   const { colors } = useAppTheme();
   const [tables, setTables] = useState<LiveTable[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,13 +112,21 @@ export default function TableView() {
   const [tableCapacity, setTableCapacity] = useState('4');
   const [savingTable, setSavingTable] = useState(false);
 
-  // Manual order for selected table
+  // Manual order & settle modal for selected table
   const [manualOrderTable, setManualOrderTable] = useState<string | null>(null);
-  const [settling, setSettling] = useState(false);
+  const [settleTarget, setSettleTarget] = useState<{
+    sessionId: string;
+    tableNumber: string;
+    subtotal: number;
+    cgst: number;
+    sgst: number;
+    total: number;
+  } | null>(null);
 
   const fetchTables = useCallback(async () => {
     try {
-      const { data } = await api.get('/admin/tables/live');
+      const endpoint = mode === 'waiter' ? '/waiter/tables/live' : '/admin/tables/live';
+      const { data } = await api.get(endpoint);
       setTables(data || []);
     } catch {
       showToast('Failed to load table status', 'error');
@@ -125,7 +134,7 @@ export default function TableView() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     fetchTables();
@@ -205,7 +214,11 @@ export default function TableView() {
 
   const handleOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
     try {
-      await api.patch(`/admin/orders/${orderId}/status`, { status: nextStatus });
+      if (mode === 'waiter' && nextStatus === 'SERVED') {
+        await api.patch(`/waiter/orders/${orderId}/serve`);
+      } else {
+        await api.patch(`/admin/orders/${orderId}/status`, { status: nextStatus });
+      }
       showToast(
         nextStatus === 'CANCELLED' ? 'Order cancelled' : `Order → ${ORDER_STATUS_STYLE[nextStatus].label}`,
         nextStatus === 'CANCELLED' ? 'error' : 'success'
@@ -216,32 +229,29 @@ export default function TableView() {
     }
   };
 
-  const settleSession = async (sessionId: string, method: 'UPI' | 'CASH' | 'ONLINE') => {
-    setSettling(true);
-    try {
-      await api.post(`/admin/sessions/${sessionId}/settle`, { method });
-      showToast(`✅ Table closed & marked paid (${method})`, 'success');
-      setSelectedTableId(null);
-      fetchTables();
-    } catch (err: any) {
-      showToast(err.response?.data?.message || 'Failed to close table', 'error');
-    } finally {
-      setSettling(false);
-    }
-  };
-
-  const confirmSettleTable = (table: LiveTable) => {
+  const openSettleModal = (table: LiveTable) => {
     if (!table.sessionId) return;
-    Alert.alert(
-      `Close Table ${table.number}`,
-      'Select payment method to free this table:',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'UPI', onPress: () => settleSession(table.sessionId!, 'UPI') },
-        { text: 'Online', onPress: () => settleSession(table.sessionId!, 'ONLINE') },
-        { text: 'Cash', onPress: () => settleSession(table.sessionId!, 'CASH') },
-      ]
+    const tOrders = table.orders || [];
+    const sSub = Number(
+      table.sessionTotals?.subtotal ??
+        tOrders.reduce(
+          (s, o) =>
+            s + Number(o.subtotal || (o.items || []).reduce((a, it) => a + (it.priceSnapshot || 0) * (it.qty || 1), 0)),
+          0
+        )
     );
+    const sCgst = Number(table.sessionTotals?.cgst ?? tOrders.reduce((s, o) => s + Number(o.cgst || 0), 0));
+    const sSgst = Number(table.sessionTotals?.sgst ?? tOrders.reduce((s, o) => s + Number(o.sgst || 0), 0));
+    const sTotal = Number(table.sessionTotals?.total ?? table.sessionTotal ?? (sSub + sCgst + sSgst));
+    setSelectedTableId(null);
+    setSettleTarget({
+      sessionId: table.sessionId,
+      tableNumber: table.number,
+      subtotal: sSub,
+      cgst: sCgst,
+      sgst: sSgst,
+      total: sTotal,
+    });
   };
 
   const selectedTable = tables.find(t => t._id === selectedTableId) || null;
@@ -264,7 +274,19 @@ export default function TableView() {
         defaultTableNumber={manualOrderTable || undefined}
         onClose={() => setManualOrderTable(null)}
         onOrderCreated={fetchTables}
-        mode="admin"
+        mode={mode}
+      />
+      <SettleBillModal
+        visible={settleTarget !== null}
+        onClose={() => setSettleTarget(null)}
+        sessionId={settleTarget?.sessionId || null}
+        tableNumber={settleTarget?.tableNumber || ''}
+        subtotal={settleTarget?.subtotal || 0}
+        cgst={settleTarget?.cgst || 0}
+        sgst={settleTarget?.sgst || 0}
+        total={settleTarget?.total || 0}
+        mode={mode}
+        onSettled={fetchTables}
       />
 
       {/* Live Socket Status Strip */}
@@ -281,14 +303,16 @@ export default function TableView() {
           <Text style={[styles.topTitle, { color: colors.text }]}>Floor Tables ({tables.length})</Text>
           <Text style={[styles.topSub, { color: colors.textMuted }]}>Tap any table to track & manage orders</Text>
         </View>
-        <TouchableOpacity
-          style={[styles.addTableBtn, { backgroundColor: colors.primary }]}
-          onPress={() => setShowAddModal(true)}
-          activeOpacity={0.8}
-        >
-          <Feather name="plus" size={15} color="#fff" />
-          <Text style={styles.addTableBtnText}>Add Table</Text>
-        </TouchableOpacity>
+        {mode !== 'waiter' && (
+          <TouchableOpacity
+            style={[styles.addTableBtn, { backgroundColor: colors.primary }]}
+            onPress={() => setShowAddModal(true)}
+            activeOpacity={0.8}
+          >
+            <Feather name="plus" size={15} color="#fff" />
+            <Text style={styles.addTableBtnText}>Add Table</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Summary Bar */}
@@ -478,9 +502,11 @@ export default function TableView() {
                               })()}
                             </View>
 
-                            {(nextAction || canCancel) && (
+                            {(mode === 'waiter'
+                              ? nextAction?.next === 'SERVED'
+                              : Boolean(nextAction || canCancel)) && (
                               <View style={styles.orderBtnRow}>
-                                {nextAction && (
+                                {nextAction && (mode !== 'waiter' || nextAction.next === 'SERVED') && (
                                   <TouchableOpacity
                                     onPress={() => handleOrderStatus(order._id, nextAction.next)}
                                     style={[styles.orderBtn, { backgroundColor: nextAction.color }]}
@@ -488,7 +514,7 @@ export default function TableView() {
                                     <Text style={styles.orderBtnText}>{nextAction.label}</Text>
                                   </TouchableOpacity>
                                 )}
-                                {canCancel && (
+                                {mode !== 'waiter' && canCancel && (
                                   <TouchableOpacity
                                     onPress={() =>
                                       Alert.alert('Cancel Order', 'Cancel this order?', [
@@ -548,13 +574,10 @@ export default function TableView() {
                   {selectedTable.status !== 'FREE' && selectedTable.sessionId && (
                     <TouchableOpacity
                       style={[styles.sheetActionBtn, { backgroundColor: '#0f172a' }]}
-                      disabled={settling}
-                      onPress={() => confirmSettleTable(selectedTable)}
+                      onPress={() => openSettleModal(selectedTable)}
                     >
                       <Feather name="check-square" size={15} color="#fff" />
-                      <Text style={styles.sheetActionText}>
-                        {settling ? 'Closing...' : 'Close Table'}
-                      </Text>
+                      <Text style={styles.sheetActionText}>Close &amp; Bill</Text>
                     </TouchableOpacity>
                   )}
                 </View>

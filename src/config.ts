@@ -53,6 +53,8 @@ export const API_ORIGIN = envApi || (useLocalNow ? `http://${HOST_IP}:5000` : LI
 export const API_BASE_URL = `${API_ORIGIN}/api`;
 export const WEB_ORIGIN = envWeb || (useLocalNow ? `http://${HOST_IP}:5173` : LIVE_WEB_ORIGIN);
 
+console.log(`🔧 [MOBILE ENV] __DEV__=${typeof __DEV__ !== 'undefined' ? __DEV__ : 'undef'} USE_LOCAL=${USE_LOCAL_IN_DEV} HOST_IP=${HOST_IP} -> ${API_ORIGIN}`);
+
 export function getImageUrl(url?: string): string {
   if (!url) return '';
   if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {

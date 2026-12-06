@@ -6,7 +6,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
 import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import ManualOrderModal from '../components/ManualOrderModal';
 import { useAppTheme } from '../theme';
 

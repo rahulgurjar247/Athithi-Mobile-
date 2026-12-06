@@ -14,7 +14,7 @@ import { Feather } from '@expo/vector-icons';
 import { api } from '../api';
 import RestaurantQR from './RestaurantQR';
 import { APP_THEMES, ThemeId, useAppTheme } from '../theme';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 
 interface AdminSettingsProps {
   hotelId: string;
@@ -40,6 +40,7 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
   const [editAddress, setEditAddress] = useState(hotel?.address || '');
   const [editPhone, setEditPhone] = useState(hotel?.phone || '');
   const [editGstin, setEditGstin] = useState(hotel?.gstin || '');
+  const [editUpiId, setEditUpiId] = useState(hotel?.settings?.upiId || '');
   const [editCgst, setEditCgst] = useState(String(hotel?.settings?.cgstRate ?? 2.5));
   const [editSgst, setEditSgst] = useState(String(hotel?.settings?.sgstRate ?? 2.5));
   const [savingHotel, setSavingHotel] = useState(false);
@@ -75,6 +76,7 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
     setEditAddress(hotel?.address || '');
     setEditPhone(hotel?.phone || '');
     setEditGstin(hotel?.gstin || '');
+    setEditUpiId(hotel?.settings?.upiId || '');
     setEditCgst(String(hotel?.settings?.cgstRate ?? 2.5));
     setEditSgst(String(hotel?.settings?.sgstRate ?? 2.5));
     setShowEditHotelModal(true);
@@ -92,6 +94,7 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
         address: editAddress.trim() || 'Address not specified',
         phone: editPhone.trim(),
         gstin: editGstin.trim().toUpperCase(),
+        upiId: editUpiId.trim(),
         cgstRate: Number(editCgst) || 0,
         sgstRate: Number(editSgst) || 0,
       });
@@ -427,6 +430,14 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
               value={editGstin}
               onChangeText={setEditGstin}
               autoCapitalize="characters"
+              style={[styles.input, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+            />
+            <TextInput
+              placeholder="Hotel UPI ID (e.g. hotel@okicici for QR)"
+              placeholderTextColor={colors.textMuted}
+              value={editUpiId}
+              onChangeText={setEditUpiId}
+              autoCapitalize="none"
               style={[styles.input, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
             />
             <View style={{ flexDirection: 'row', gap: 10 }}>

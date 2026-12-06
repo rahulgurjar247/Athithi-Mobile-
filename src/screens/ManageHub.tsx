@@ -3,11 +3,12 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import TableView from './TableView';
 import AdminMenu from './AdminMenu';
+import BillsView from './BillsView';
 import { useAppTheme } from '../theme';
 
 export default function ManageHub() {
   const { colors } = useAppTheme();
-  const [subTab, setSubTab] = useState<'tables' | 'menu'>('tables');
+  const [subTab, setSubTab] = useState<'tables' | 'menu' | 'bills'>('tables');
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
@@ -43,12 +44,27 @@ export default function ManageHub() {
               Menu
             </Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.switchBtn, subTab === 'bills' && [styles.switchBtnActive, { backgroundColor: colors.surface }]]}
+            onPress={() => setSubTab('bills')}
+            activeOpacity={0.8}
+          >
+            <Feather
+              name="file-text"
+              size={15}
+              color={subTab === 'bills' ? colors.primary : colors.textMuted}
+            />
+            <Text style={[styles.switchText, { color: subTab === 'bills' ? colors.text : colors.textMuted }]}>
+              Bills
+            </Text>
+          </TouchableOpacity>
         </View>
       </View>
 
       {/* Active Sub-Screen */}
       <View style={styles.content}>
-        {subTab === 'tables' ? <TableView /> : <AdminMenu />}
+        {subTab === 'tables' ? <TableView /> : subTab === 'menu' ? <AdminMenu /> : <BillsView />}
       </View>
     </View>
   );

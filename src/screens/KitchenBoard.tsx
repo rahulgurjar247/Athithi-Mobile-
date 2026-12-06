@@ -3,7 +3,7 @@ import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
 import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
 interface OrderItem {
@@ -92,12 +92,12 @@ export default function KitchenBoard() {
 
     // Real-time new order event from backend
     socket.on('kitchen:newOrder', (order: Order) => {
-      setOrders(prev => {
-        if (prev.find(o => o._id === order._id)) return prev;
+      if (!prevOrderIds.current.has(order._id)) {
+        prevOrderIds.current.add(order._id);
         Vibration.vibrate([0, 400, 100, 400, 100, 400]);
         showToast(`🔔 New Order — Table ${order.tableId?.number ?? '?'}`, 'success');
-        return [order, ...prev];
-      });
+      }
+      setOrders(prev => (prev.find(o => o._id === order._id) ? prev : [order, ...prev]));
     });
 
     // Real-time status update (covers Kitchen, Admin & Waiter transitions)

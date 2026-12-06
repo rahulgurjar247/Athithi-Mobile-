@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { api, setAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { APP_THEMES, ThemeId, useAppTheme } from '../theme';
 
 export interface HotelSummary {

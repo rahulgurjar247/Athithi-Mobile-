@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { api } from '../api';
 import { getImageUrl } from '../screens/AdminMenu';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
 interface ManualOrderModalProps {

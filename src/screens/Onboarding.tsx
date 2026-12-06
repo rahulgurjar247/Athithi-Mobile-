@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
 import { api, setAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
 export default function Onboarding({

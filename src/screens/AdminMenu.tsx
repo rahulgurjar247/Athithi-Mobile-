@@ -7,7 +7,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { api, getImageUrl } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
 export { getImageUrl };

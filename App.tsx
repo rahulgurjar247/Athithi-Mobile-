@@ -1,65 +1,25 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { StatusBar, StyleSheet, View, Text, TouchableOpacity, ScrollView, Alert, Animated } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { StatusBar, StyleSheet, View, Text, TouchableOpacity, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Login from './src/screens/Login';
 import Register from './src/screens/Register';
 import Onboarding from './src/screens/Onboarding';
 import KitchenBoard from './src/screens/KitchenBoard';
 import WaiterBoard from './src/screens/WaiterBoard';
+import TableView from './src/screens/TableView';
+import BillsView from './src/screens/BillsView';
 import AdminDashboard from './src/screens/AdminDashboard';
 import AdminSettings from './src/screens/AdminSettings';
 import AnalyticsView from './src/screens/AnalyticsView';
 import OrdersManager from './src/screens/OrdersManager';
 import ManageHub from './src/screens/ManageHub';
 import { Feather } from '@expo/vector-icons';
-import { api, setAuthToken, loadStoredToken, setActiveHotelId, getActiveHotelId } from './src/api';
+import { api, API_ORIGIN, setAuthToken, loadStoredToken, setActiveHotelId, getActiveHotelId, getAuthToken } from './src/api';
+import { io } from 'socket.io-client';
+import { playAlertSound } from './src/utils/alertSound';
+import { Toast, showToast } from './src/utils/toast';
 import AppSidebar, { HotelSummary } from './src/components/AppSidebar';
 import { ThemeProvider, useAppTheme } from './src/theme';
-
-// ─── Global Toast ────────────────────────────────────────────────
-type ToastType = 'success' | 'error' | 'info';
-let _showToast: ((msg: string, type?: ToastType) => void) | null = null;
-export const showToast = (msg: string, type: ToastType = 'info') => {
-  _showToast?.(msg, type);
-};
-
-function Toast() {
-  const [visible, setVisible] = useState(false);
-  const [message, setMessage] = useState('');
-  const [type, setType] = useState<ToastType>('info');
-  const opacity = useRef(new Animated.Value(0)).current;
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    _showToast = (msg, t = 'info') => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      setMessage(msg);
-      setType(t);
-      setVisible(true);
-      Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: true }).start();
-      timerRef.current = setTimeout(() => {
-        Animated.timing(opacity, { toValue: 0, duration: 300, useNativeDriver: true }).start(() => setVisible(false));
-      }, 3000);
-    };
-    return () => { _showToast = null; };
-  }, [opacity]);
-
-  if (!visible) return null;
-
-  const bgColor = type === 'success' ? '#10b981' : type === 'error' ? '#ef4444' : '#0ea5e9';
-  return (
-    <Animated.View style={[toastStyles.container, { backgroundColor: bgColor, opacity }]}>
-      <Feather name={type === 'success' ? 'check-circle' : type === 'error' ? 'alert-circle' : 'info'} size={16} color="#fff" />
-      <Text style={toastStyles.text}>{message}</Text>
-    </Animated.View>
-  );
-}
-
-const toastStyles = StyleSheet.create({
-  container: { position: 'absolute', top: 60, left: 16, right: 16, borderRadius: 12, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, zIndex: 9999, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 8, elevation: 10 },
-  text: { color: '#fff', fontWeight: '700', fontSize: 14, flex: 1 },
-});
-// ─────────────────────────────────────────────────────────────────
 
 function AppContent() {
   const { colors, isDark } = useAppTheme();
@@ -68,9 +28,95 @@ function AppContent() {
   const [selectedHotel, setSelectedHotel] = useState<HotelSummary | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [adminTab, setAdminTab] = useState('dashboard');
-  const [staffTab, setStaffTab] = useState<'kitchen' | 'floor'>('kitchen');
+  const [staffTab, setStaffTab] = useState<'kitchen' | 'floor' | 'tables' | 'bills'>('kitchen');
   const [authView, setAuthView] = useState<'login'|'register'>('login');
   const [booting, setBooting] = useState(true);
+  const [billAlerts, setBillAlerts] = useState<{ sessionId: string; tableNumber: string; total?: number }[]>([]);
+
+  const activeHotelIdForEffects =
+    selectedHotel?._id || getActiveHotelId() || user?.profiles?.[0]?.hotelId || user?.hotelIds?.[0] || user?.hotelId;
+
+  // Global real-time alert listener across all tabs/screens (sound + vibration + banner + badge)
+  useEffect(() => {
+    if (!user || !activeHotelIdForEffects || user.role === 'USER' || user.role === 'SUPER_ADMIN') {
+      setBillAlerts([]);
+      return;
+    }
+
+    const canHandleBills = ['STAFF', 'WAITER', 'HOTEL_ADMIN', 'HOTEL_OWNER'].includes(user.role);
+
+    const syncBillAlerts = async () => {
+      if (!canHandleBills) return;
+      try {
+        const { data } = await api.get('/waiter/bill-requests');
+        if (Array.isArray(data)) {
+          setBillAlerts(
+            data.map((s: any) => ({
+              sessionId: String(s._id),
+              tableNumber: String(s.tableId?.number || 'Table'),
+              total: Number(s.totals?.total || 0),
+            }))
+          );
+        }
+      } catch {
+        // silent background sync
+      }
+    };
+
+    syncBillAlerts();
+
+    const socket = io(API_ORIGIN, {
+      transports: ['websocket', 'polling'],
+      auth: { token: getAuthToken() },
+      reconnectionAttempts: 10,
+      reconnectionDelay: 2000,
+    });
+
+    socket.on('connect', () => {
+      socket.emit('join:hotel', activeHotelIdForEffects);
+    });
+
+    socket.on('waiter:billRequested', (payload: any) => {
+      if (!canHandleBills) return;
+      const tbl = String(payload?.tableNumber || payload?.tableName || 'Table');
+      const amt = Number(payload?.totals?.total || 0);
+      const sid = String(payload?.sessionId || `tmp-${Date.now()}`);
+      playAlertSound('bill', [0, 350, 120, 350, 120, 350]);
+      setBillAlerts(prev => {
+        const filtered = prev.filter(a => a.sessionId !== sid);
+        return [{ sessionId: sid, tableNumber: tbl, total: amt }, ...filtered];
+      });
+      showToast(
+        amt > 0 ? `🧾 Table ${tbl} requested bill (₹${amt.toFixed(0)})!` : `🧾 Table ${tbl} requested the bill!`,
+        'info'
+      );
+    });
+
+    socket.on('waiter:billSettled', (payload: any) => {
+      const sid = payload?.sessionId ? String(payload.sessionId) : null;
+      if (sid) {
+        setBillAlerts(prev => prev.filter(a => a.sessionId !== sid));
+      } else {
+        syncBillAlerts();
+      }
+    });
+
+    socket.on('kitchen:newOrder', (order: any) => {
+      playAlertSound('order', [0, 260, 100, 260]);
+      showToast(`🔔 New Order — Table ${order?.tableId?.number ?? ''}`, 'success');
+    });
+
+    socket.on('waiter:orderReady', (order: any) => {
+      playAlertSound('ready', [0, 220, 100, 220]);
+      showToast(`🍽️ Table ${order?.tableId?.number ?? ''} order is READY!`, 'success');
+    });
+
+    const poll = setInterval(syncBillAlerts, 25000);
+    return () => {
+      socket.disconnect();
+      clearInterval(poll);
+    };
+  }, [user, activeHotelIdForEffects]);
 
   // Auto-login: load stored token on app start
   useEffect(() => {
@@ -100,6 +146,8 @@ function AppContent() {
       const matched = userHotels.find(h => h._id === hid) || userHotels[0] || null;
       setSelectedHotel(matched);
       if (hid) setActiveHotelId(hid);
+      if (u.role === 'WAITER') setStaffTab('floor');
+      else if (u.role === 'STAFF') setStaffTab('kitchen');
     } else {
       setHotels([]);
       setSelectedHotel(null);
@@ -165,7 +213,7 @@ function AppContent() {
     );
   }
 
-  const TabIcon = ({ name, icon, label }: { name: string, icon: any, label: string }) => {
+  const TabIcon = ({ name, icon, label, badge }: { name: string, icon: any, label: string, badge?: number }) => {
     const isActive = adminTab === name;
     return (
       <TouchableOpacity 
@@ -173,7 +221,14 @@ function AppContent() {
         onPress={() => setAdminTab(name)}
         activeOpacity={0.7}
       >
-        <Feather name={icon} size={22} color={isActive ? colors.primary : colors.textMuted} />
+        <View style={{ position: 'relative' }}>
+          <Feather name={icon} size={22} color={isActive ? colors.primary : colors.textMuted} />
+          {badge && badge > 0 ? (
+            <View style={styles.tabBadge}>
+              <Text style={styles.tabBadgeText}>{badge > 9 ? '9+' : badge}</Text>
+            </View>
+          ) : null}
+        </View>
         <Text style={[styles.tabText, { color: isActive ? colors.primary : colors.textMuted }]}>{label}</Text>
       </TouchableOpacity>
     );
@@ -206,38 +261,54 @@ function AppContent() {
       <View style={[styles.bottomNav, { backgroundColor: colors.navBg, borderTopColor: colors.border }]}>
         <TabIcon name="dashboard"  icon="home"        label="Home"     />
         <TabIcon name="orders"     icon="list"        label="Orders"   />
-        <TabIcon name="manage"     icon="grid"        label="Manage"   />
+        <TabIcon name="manage"     icon="grid"        label="Manage"   badge={billAlerts.length} />
         <TabIcon name="analytics"  icon="bar-chart-2" label="Reports"  />
         <TabIcon name="settings"   icon="settings"    label="Settings" />
       </View>
     </View>
   );
 
-  const renderStaffView = () => (
-    <View style={{ flex: 1 }}>
-      <View style={[styles.staffToggleBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
-        <TouchableOpacity 
-          style={[styles.staffToggleBtn, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }, staffTab === 'kitchen' && { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
-          onPress={() => setStaffTab('kitchen')}
-        >
-          <Feather name="coffee" size={16} color={staffTab === 'kitchen' ? colors.primary : colors.textMuted} />
-          <Text style={[styles.staffToggleText, { color: staffTab === 'kitchen' ? colors.primaryText : colors.textMuted }]}>Kitchen (Cook)</Text>
-        </TouchableOpacity>
+  const StaffTabIcon = ({ name, icon, label, badge }: { name: 'kitchen' | 'floor' | 'tables' | 'bills'; icon: any; label: string; badge?: number }) => {
+    const isActive = staffTab === name;
+    return (
+      <TouchableOpacity
+        style={styles.tab}
+        onPress={() => setStaffTab(name)}
+        activeOpacity={0.7}
+      >
+        <View style={{ position: 'relative' }}>
+          <Feather name={icon} size={21} color={isActive ? colors.primary : colors.textMuted} />
+          {badge && badge > 0 ? (
+            <View style={styles.tabBadge}>
+              <Text style={styles.tabBadgeText}>{badge > 9 ? '9+' : badge}</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={[styles.tabText, { color: isActive ? colors.primary : colors.textMuted }]}>{label}</Text>
+      </TouchableOpacity>
+    );
+  };
 
-        <TouchableOpacity 
-          style={[styles.staffToggleBtn, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }, staffTab === 'floor' && styles.staffToggleBtnActive]}
-          onPress={() => setStaffTab('floor')}
-        >
-          <Feather name="check-circle" size={16} color={staffTab === 'floor' ? '#10b981' : colors.textMuted} />
-          <Text style={[styles.staffToggleText, { color: staffTab === 'floor' ? '#047857' : colors.textMuted }]}>Floor (Serve)</Text>
-        </TouchableOpacity>
-      </View>
+  const renderStaffView = (waiterOnly = false) => {
+    const activeTab = waiterOnly && staffTab === 'kitchen' ? 'floor' : staffTab;
+    return (
+      <View style={styles.adminView}>
+        <View style={styles.tabContent} key={activeHotelId}>
+          {activeTab === 'kitchen' && <KitchenBoard />}
+          {activeTab === 'floor' && <WaiterBoard />}
+          {activeTab === 'tables' && <TableView mode="waiter" />}
+          {activeTab === 'bills' && <BillsView mode="waiter" />}
+        </View>
 
-      <View style={{ flex: 1 }} key={activeHotelId}>
-        {staffTab === 'kitchen' ? <KitchenBoard /> : <WaiterBoard />}
+        <View style={[styles.bottomNav, { backgroundColor: colors.navBg, borderTopColor: colors.border }]}>
+          {!waiterOnly && <StaffTabIcon name="kitchen" icon="coffee" label="Kitchen" />}
+          <StaffTabIcon name="floor" icon="check-circle" label="Serve" badge={billAlerts.length} />
+          <StaffTabIcon name="tables" icon="layout" label="Tables" badge={billAlerts.length} />
+          <StaffTabIcon name="bills" icon="file-text" label="Bills" />
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.bg }]} edges={['top', 'left', 'right']}>
@@ -309,9 +380,41 @@ function AppContent() {
         </View>
       </View>
 
+      {billAlerts.length > 0 && ['STAFF', 'WAITER', 'HOTEL_ADMIN', 'HOTEL_OWNER'].includes(user.role) ? (
+        <View style={styles.billBanner}>
+          <View style={styles.billBannerLeft}>
+            <Feather name="bell" size={16} color="#fff" />
+            <Text style={styles.billBannerText} numberOfLines={1}>
+              {billAlerts.length === 1
+                ? `Bill Requested — Table ${billAlerts[0].tableNumber}${billAlerts[0].total ? ` (₹${billAlerts[0].total.toFixed(0)})` : ''}`
+                : `${billAlerts.length} Tables Requested Bill (${billAlerts.map(b => `T${b.tableNumber}`).slice(0, 3).join(', ')})`}
+            </Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <TouchableOpacity
+              onPress={() => {
+                if (user.role === 'STAFF' || user.role === 'WAITER') setStaffTab('tables');
+                else if (['HOTEL_ADMIN', 'HOTEL_OWNER'].includes(user.role)) setAdminTab('manage');
+              }}
+              style={styles.billBannerBtn}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.billBannerBtnText}>View &amp; Bill</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setBillAlerts([])}
+              style={{ padding: 4 }}
+              activeOpacity={0.7}
+            >
+              <Feather name="x" size={16} color="#fecdd3" />
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+
       {user.role === 'KITCHEN' && <KitchenBoard key={activeHotelId} />}
-      {user.role === 'WAITER' && <WaiterBoard key={activeHotelId} />}
-      {user.role === 'STAFF' && renderStaffView()}
+      {user.role === 'WAITER' && renderStaffView(true)}
+      {user.role === 'STAFF' && renderStaffView(false)}
       {(user.role === 'HOTEL_ADMIN' || user.role === 'HOTEL_OWNER') && renderAdminView()}
     </SafeAreaView>
   );
@@ -376,6 +479,44 @@ const styles = StyleSheet.create({
   },
   tab: { alignItems: 'center', justifyContent: 'center', flex: 1, gap: 3 },
   tabText: { color: '#9ca3af', fontSize: 11, fontWeight: '600' },
+  tabBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -10,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#e11d48',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  tabBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900' },
+  staffBillPill: {
+    backgroundColor: '#e11d48',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  staffBillPillText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  billBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#be123c',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  billBannerLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  billBannerText: { flex: 1, color: '#fff', fontSize: 13, fontWeight: '800' },
+  billBannerBtn: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  billBannerBtnText: { color: '#be123c', fontSize: 11, fontWeight: '900' },
   activeTabText: { color: '#0ea5e9' },
   tabContent: { flex: 1 },
   staffToggleBar: {

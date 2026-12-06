@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Modal } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { api, setAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
 export default function Login({ onLogin, onNavigateRegister }: { onLogin: (user: any) => void, onNavigateRegister: () => void }) {

@@ -1,28 +1,66 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  ActivityIndicator, Alert, RefreshControl, Vibration
+  ActivityIndicator, RefreshControl
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
 import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
-import { showToast } from '../../App';
+import { showToast } from '../utils/toast';
+import { playAlertSound } from '../utils/alertSound';
 import ManualOrderModal from '../components/ManualOrderModal';
+import SettleBillModal from '../components/SettleBillModal';
 import { useAppTheme } from '../theme';
+
+interface BillRequestSession {
+  _id: string;
+  tableId?: { _id: string; number: string; name?: string } | null;
+  status: string;
+  billRequestedAt?: string;
+  openedAt?: string;
+  totals?: {
+    subtotal?: number;
+    cgst?: number;
+    sgst?: number;
+    tax?: number;
+    total?: number;
+  };
+}
+
+function formatBillAge(dateStr?: string) {
+  if (!dateStr) return 'Just now';
+  const mins = Math.max(0, Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000));
+  if (mins < 1) return 'Just now';
+  if (mins === 1) return '1m ago';
+  return `${mins}m ago`;
+}
 
 export default function WaiterBoard() {
   const { colors } = useAppTheme();
   const [orders, setOrders] = useState<any[]>([]);
+  const [billRequests, setBillRequests] = useState<BillRequestSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [connected, setConnected] = useState(false);
   const [manualOrderOpen, setManualOrderOpen] = useState(false);
+  const [settleTarget, setSettleTarget] = useState<{
+    sessionId: string;
+    tableNumber: string;
+    subtotal: number;
+    cgst: number;
+    sgst: number;
+    total: number;
+  } | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
   const fetchOrders = async () => {
     try {
-      const { data } = await api.get('/waiter/orders');
-      setOrders(data || []);
+      const [ordersRes, billReqRes] = await Promise.all([
+        api.get('/waiter/orders'),
+        api.get('/waiter/bill-requests').catch(() => ({ data: [] })),
+      ]);
+      setOrders(ordersRes.data || []);
+      setBillRequests(billReqRes.data || []);
     } catch {
       showToast('Failed to load ready orders', 'error');
     } finally {
@@ -51,14 +89,20 @@ export default function WaiterBoard() {
     socket.on('disconnect', () => setConnected(false));
 
     socket.on('waiter:orderReady', (order: any) => {
-      Vibration.vibrate([0, 250, 100, 250]);
+      playAlertSound('ready', [0, 250, 100, 250]);
       showToast(`🍽️ Table ${order?.tableId?.number ?? ''} order is READY!`, 'success');
       fetchOrders();
     });
 
-    socket.on('waiter:billRequested', () => {
-      Vibration.vibrate([0, 200, 100, 200]);
-      showToast('🧾 A table requested the bill!', 'info');
+    socket.on('waiter:billRequested', (payload: any) => {
+      playAlertSound('bill', [0, 300, 100, 300]);
+      const tbl = payload?.tableNumber || payload?.tableName || '';
+      showToast(tbl ? `🧾 Table ${tbl} requested the bill!` : '🧾 A table requested the bill!', 'info');
+      fetchOrders();
+    });
+
+    socket.on('waiter:billSettled', () => {
+      fetchOrders();
     });
 
     socket.on('waiter:orderServed', (served: any) => {
@@ -86,23 +130,28 @@ export default function WaiterBoard() {
     }
   };
 
-  const settleWithMethod = async (sessionId: string, method: 'CASH' | 'UPI' | 'ONLINE') => {
-    try {
-      await api.post(`/waiter/sessions/${sessionId}/settle`, { method });
-      showToast(`✅ Table settled (${method})!`, 'success');
-      fetchOrders();
-    } catch (err: any) {
-      showToast(err.response?.data?.message || 'Failed to settle table', 'error');
-    }
+  const handleSettleBill = (order: any) => {
+    const sid = typeof order?.sessionId === 'object' ? order?.sessionId?._id : order?.sessionId;
+    if (!sid) return;
+    setSettleTarget({
+      sessionId: sid,
+      tableNumber: order?.tableId?.number || 'Direct',
+      subtotal: Number(order?.sessionId?.totals?.subtotal ?? order?.subtotal ?? 0),
+      cgst: Number(order?.sessionId?.totals?.cgst ?? order?.cgst ?? 0),
+      sgst: Number(order?.sessionId?.totals?.sgst ?? order?.sgst ?? 0),
+      total: Number(order?.sessionId?.totals?.total ?? order?.total ?? 0),
+    });
   };
 
-  const handleSettleBill = (sessionId: string) => {
-    Alert.alert('Settle Table Session', 'Choose payment method to close this table:', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'UPI', onPress: () => settleWithMethod(sessionId, 'UPI') },
-      { text: 'Online', onPress: () => settleWithMethod(sessionId, 'ONLINE') },
-      { text: 'Cash', onPress: () => settleWithMethod(sessionId, 'CASH') },
-    ]);
+  const handleSettleRequestedSession = (session: BillRequestSession) => {
+    setSettleTarget({
+      sessionId: session._id,
+      tableNumber: session.tableId?.number || session.tableId?.name || 'Direct',
+      subtotal: Number(session.totals?.subtotal ?? 0),
+      cgst: Number(session.totals?.cgst ?? 0),
+      sgst: Number(session.totals?.sgst ?? 0),
+      total: Number(session.totals?.total ?? 0),
+    });
   };
 
   if (loading) return <View style={styles.center}><ActivityIndicator size="large" color="#10b981" /></View>;
@@ -114,6 +163,18 @@ export default function WaiterBoard() {
         onClose={() => setManualOrderOpen(false)}
         onOrderCreated={fetchOrders}
         mode="waiter"
+      />
+      <SettleBillModal
+        visible={settleTarget !== null}
+        onClose={() => setSettleTarget(null)}
+        sessionId={settleTarget?.sessionId || null}
+        tableNumber={settleTarget?.tableNumber || 'Direct'}
+        subtotal={settleTarget?.subtotal || 0}
+        cgst={settleTarget?.cgst || 0}
+        sgst={settleTarget?.sgst || 0}
+        total={settleTarget?.total || 0}
+        mode="waiter"
+        onSettled={fetchOrders}
       />
 
       <View style={[styles.connBar, { backgroundColor: connected ? '#ecfdf5' : '#fef2f2', justifyContent: 'space-between' }]}>
@@ -143,6 +204,44 @@ export default function WaiterBoard() {
           />
         }
       >
+        {billRequests.length > 0 ? (
+          <View style={{ marginBottom: 16 }}>
+            <Text style={[styles.title, { color: '#be123c' }]}>Bill Requests ({billRequests.length})</Text>
+            {billRequests.map((sess) => {
+              const tNum = sess.tableId?.number || sess.tableId?.name || 'Table';
+              const isCounter = /^(counter|takeaway|parcel)$/i.test(String(tNum));
+              return (
+                <View key={sess._id} style={[styles.billReqCard, { backgroundColor: colors.surface }]}>
+                  <View style={styles.billReqTop}>
+                    <View>
+                      <Text style={[styles.tableText, { color: colors.text }]}>
+                        {isCounter ? 'Counter / Parcel' : `Table ${tNum}`}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: '#be123c', fontWeight: '700', marginTop: 2 }}>
+                        Requested {formatBillAge(sess.billRequestedAt || sess.openedAt)}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.billReqBadge}>BILL REQUESTED</Text>
+                      <Text style={{ fontSize: 18, fontWeight: '900', color: colors.text, marginTop: 4 }}>
+                        ₹{Number(sess.totals?.total || 0).toFixed(2)}
+                      </Text>
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.billReqActionBtn}
+                    onPress={() => handleSettleRequestedSession(sess)}
+                    activeOpacity={0.85}
+                  >
+                    <Feather name="credit-card" size={15} color="#fff" />
+                    <Text style={styles.btnText}>Collect Payment &amp; Send Bill</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
         <Text style={[styles.title, { color: colors.text }]}>Ready to Serve ({orders.length})</Text>
         {orders.length === 0 ? (
           <View style={styles.emptyWrap}>
@@ -177,7 +276,7 @@ export default function WaiterBoard() {
             </View>
 
             <View style={styles.actions}>
-              <TouchableOpacity style={styles.btnSettle} onPress={() => handleSettleBill(order.sessionId)}>
+              <TouchableOpacity style={styles.btnSettle} onPress={() => handleSettleBill(order)}>
                 <Text style={styles.btnText}>Close Table</Text>
               </TouchableOpacity>
 
@@ -210,5 +309,38 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', justifyContent: 'space-between', gap: 10 },
   btn: { flex: 1, alignItems: 'center', backgroundColor: '#10b981', paddingVertical: 11, borderRadius: 10 },
   btnSettle: { flex: 1, alignItems: 'center', backgroundColor: '#f59e0b', paddingVertical: 11, borderRadius: 10 },
-  btnText: { color: '#fff', fontWeight: '800', fontSize: 14 }
+  btnText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  billReqCard: {
+    padding: 14,
+    borderRadius: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#fecdd3',
+    borderLeftWidth: 4,
+    borderLeftColor: '#e11d48',
+  },
+  billReqTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  billReqBadge: {
+    backgroundColor: '#ffe4e6',
+    color: '#be123c',
+    fontSize: 10,
+    fontWeight: '900',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  billReqActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#e11d48',
+    paddingVertical: 11,
+    borderRadius: 10,
+  },
 });
