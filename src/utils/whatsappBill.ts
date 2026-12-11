@@ -24,6 +24,10 @@ export interface MobileBillData {
   tax?: number;
   total: number;
   method?: string | null;
+  paymentBreakdown?: {
+    cash?: number;
+    upi?: number;
+  };
   paidAt?: string;
   createdAt?: string;
 }
@@ -66,7 +70,11 @@ export function buildWhatsappBillText(bill: MobileBillData): string {
   if ((bill.cgst || 0) > 0) lines.push(`CGST: ${fmt(bill.cgst || 0)}`);
   if ((bill.sgst || 0) > 0) lines.push(`SGST: ${fmt(bill.sgst || 0)}`);
   if ((bill.discount || 0) > 0) lines.push(`Discount: -${fmt(bill.discount || 0)}`);
-  lines.push(`*Total Paid (${bill.method || 'PAID'}): ${fmt(bill.total)}*`);
+  const splitNote =
+    bill.method === 'SPLIT' && bill.paymentBreakdown
+      ? `SPLIT (Cash ${fmt(bill.paymentBreakdown.cash || 0)} + UPI ${fmt(bill.paymentBreakdown.upi || 0)})`
+      : bill.method || 'PAID';
+  lines.push(`*Total Paid (${splitNote}): ${fmt(bill.total)}*`);
   lines.push('');
   lines.push(`View / Download Digital Bill:\n${slipUrl}`);
   lines.push('Thank you for dining with us!');

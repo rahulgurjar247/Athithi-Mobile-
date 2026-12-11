@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Modal } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Modal, Linking } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { api, setAuthToken } from '../api';
+import { api, setAuthToken, WEB_ORIGIN } from '../api';
 import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
 
@@ -141,6 +141,16 @@ export default function Login({ onLogin, onNavigateRegister }: { onLogin: (user:
       <TouchableOpacity onPress={onNavigateRegister} style={styles.linkBtn}>
         <Text style={[styles.linkText, { color: colors.primary }]}>Don't have an account? Create one</Text>
       </TouchableOpacity>
+
+      <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, marginTop: 18 }}>
+        <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/privacy`).catch(() => {})}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted }}>Privacy Policy</Text>
+        </TouchableOpacity>
+        <Text style={{ fontSize: 12, color: colors.textMuted }}>•</Text>
+        <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/terms`).catch(() => {})}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted }}>Terms</Text>
+        </TouchableOpacity>
+      </View>
 
       <Text style={styles.apiInfo}>v1.0 • AtithiFlow</Text>
 

@@ -49,7 +49,9 @@ export default function SettleBillModal({
   onSettled,
 }: SettleBillModalProps) {
   const { colors } = useAppTheme();
-  const [method, setMethod] = useState<'UPI' | 'CASH' | 'ONLINE'>('UPI');
+  const [method, setMethod] = useState<'UPI' | 'CASH' | 'SPLIT'>('UPI');
+  const [cashAmount, setCashAmount] = useState('');
+  const [upiAmount, setUpiAmount] = useState('');
   const [discount, setDiscount] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -61,6 +63,8 @@ export default function SettleBillModal({
   useEffect(() => {
     if (visible) {
       setMethod('UPI');
+      setCashAmount('');
+      setUpiAmount('');
       setDiscount('');
       setCustomerName('');
       setCustomerPhone('');
@@ -76,16 +80,46 @@ export default function SettleBillModal({
     }
   }, [visible, sessionId, mode]);
 
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
   const baseGross = subtotal + cgst + sgst > 0 ? subtotal + cgst + sgst : total;
   const discountVal = Math.max(0, Math.min(Number(discount) || 0, baseGross));
-  const finalPayable = Math.max(0, baseGross - discountVal);
+  const finalPayable = round2(Math.max(0, baseGross - discountVal));
+  const isCounterLabel = /^counter/i.test(String(tableNumber || '').trim());
+  const displayTableLabel = isCounterLabel ? tableNumber : `Table ${tableNumber}`;
+  const splitUpiNum = round2(Math.max(0, Number(upiAmount) || 0));
+  const qrPayableAmount = method === 'SPLIT' ? splitUpiNum : finalPayable;
   const upiPayUri =
-    upiId && finalPayable > 0
-      ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(hotelName)}&am=${finalPayable.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Table ${tableNumber}`)}`
+    upiId && qrPayableAmount > 0
+      ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(hotelName)}&am=${qrPayableAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(displayTableLabel)}`
       : '';
+
+  const initSplitHalf = (targetTotal: number) => {
+    const halfCash = round2(Math.floor((targetTotal / 2) * 100) / 100);
+    const halfUpi = round2(Math.max(0, targetTotal - halfCash));
+    setCashAmount(String(halfCash));
+    setUpiAmount(String(halfUpi));
+  };
+
+  const handleCashSplitChange = (val: string) => {
+    setCashAmount(val);
+    const num = Math.max(0, Math.min(Number(val) || 0, finalPayable));
+    setUpiAmount(String(round2(Math.max(0, finalPayable - num))));
+  };
+
+  const handleUpiSplitChange = (val: string) => {
+    setUpiAmount(val);
+    const num = Math.max(0, Math.min(Number(val) || 0, finalPayable));
+    setCashAmount(String(round2(Math.max(0, finalPayable - num))));
+  };
 
   const handleSettle = async () => {
     if (!sessionId) return;
+    const cashNum = round2(Math.max(0, Number(cashAmount) || 0));
+    const upiNum = round2(Math.max(0, Number(upiAmount) || 0));
+    if (method === 'SPLIT' && Math.abs(round2(cashNum + upiNum) - finalPayable) > 0.05) {
+      showToast(`Cash + UPI must equal ${fmt(finalPayable)}`, 'error');
+      return;
+    }
     setSubmitting(true);
     try {
       const endpoint =
@@ -93,6 +127,7 @@ export default function SettleBillModal({
       const { data } = await api.post(endpoint, {
         method,
         discount: discountVal,
+        ...(method === 'SPLIT' ? { cashAmount: cashNum, upiAmount: upiNum } : {}),
         customerPhone: customerPhone.trim(),
         customerName: customerName.trim(),
       });
@@ -114,7 +149,7 @@ export default function SettleBillModal({
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={{ flex: 1 }}>
               <Text style={[styles.title, { color: colors.text }]}>
-                {settledBill ? 'Bill Settled' : `Close Table ${tableNumber}`}
+                {settledBill ? 'Bill Settled' : `Close ${displayTableLabel}`}
               </Text>
               <Text style={[styles.sub, { color: colors.textMuted }]}>
                 {settledBill
@@ -136,10 +171,12 @@ export default function SettleBillModal({
                       <Text style={[styles.labelTxt, { color: colors.textMuted }]}>Subtotal</Text>
                       <Text style={[styles.valTxt, { color: colors.text }]}>{fmt(subtotal)}</Text>
                     </View>
-                    <View style={styles.rowBetween}>
-                      <Text style={[styles.labelTxt, { color: colors.textMuted }]}>CGST + SGST</Text>
-                      <Text style={[styles.valTxt, { color: colors.text }]}>{fmt(cgst + sgst)}</Text>
-                    </View>
+                    {(cgst + sgst) > 0 && (
+                      <View style={styles.rowBetween}>
+                        <Text style={[styles.labelTxt, { color: colors.textMuted }]}>CGST + SGST</Text>
+                        <Text style={[styles.valTxt, { color: colors.text }]}>{fmt(cgst + sgst)}</Text>
+                      </View>
+                    )}
                     {discountVal > 0 && (
                       <View style={styles.rowBetween}>
                         <Text style={[styles.labelTxt, { color: '#16a34a' }]}>Discount</Text>
@@ -157,12 +194,19 @@ export default function SettleBillModal({
                 <View>
                   <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>PAYMENT METHOD</Text>
                   <View style={styles.methodRow}>
-                    {(['UPI', 'CASH', 'ONLINE'] as const).map((m) => {
-                      const active = method === m;
+                    {([
+                      { key: 'UPI', label: 'UPI / Online' },
+                      { key: 'CASH', label: 'Cash' },
+                      { key: 'SPLIT', label: 'Split' },
+                    ] as const).map((m) => {
+                      const active = method === m.key;
                       return (
                         <TouchableOpacity
-                          key={m}
-                          onPress={() => setMethod(m)}
+                          key={m.key}
+                          onPress={() => {
+                            setMethod(m.key);
+                            if (m.key === 'SPLIT') initSplitHalf(finalPayable);
+                          }}
                           style={[
                             styles.methodBtn,
                             {
@@ -171,20 +215,54 @@ export default function SettleBillModal({
                             },
                           ]}
                         >
-                          <Text style={[styles.methodText, { color: active ? '#fff' : colors.text }]}>{m}</Text>
+                          <Text style={[styles.methodText, { color: active ? '#fff' : colors.text }]}>{m.label}</Text>
                         </TouchableOpacity>
                       );
                     })}
                   </View>
                 </View>
 
-                {method === 'UPI' && (
+                {method === 'SPLIT' && (
+                  <View style={{ backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 12, padding: 10, gap: 8 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400e' }}>SPLIT CASH + UPI / ONLINE</Text>
+                      <TouchableOpacity
+                        onPress={() => initSplitHalf(finalPayable)}
+                        style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#fcd34d', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 }}
+                      >
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#b45309' }}>50 / 50</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: '#78350f', marginBottom: 4 }}>CASH (₹)</Text>
+                        <TextInput
+                          value={cashAmount}
+                          onChangeText={handleCashSplitChange}
+                          keyboardType="numeric"
+                          style={[styles.input, { backgroundColor: '#fff', borderColor: '#fde68a', color: '#0f172a' }]}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: '#78350f', marginBottom: 4 }}>UPI / ONLINE (₹)</Text>
+                        <TextInput
+                          value={upiAmount}
+                          onChangeText={handleUpiSplitChange}
+                          keyboardType="numeric"
+                          style={[styles.input, { backgroundColor: '#fff', borderColor: '#fde68a', color: '#0f172a' }]}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                )}
+
+                {(method === 'UPI' || (method === 'SPLIT' && qrPayableAmount > 0)) && (
                   upiPayUri ? (
                     <View style={[styles.qrBox, { backgroundColor: '#ecfdf5', borderColor: '#86efac' }]}>
                       <View style={styles.qrInner}>
                         <QRCode value={upiPayUri} size={130} backgroundColor="#ffffff" color="#0f172a" />
                       </View>
-                      <Text style={styles.qrTitle}>Scan & Pay {fmt(finalPayable)}</Text>
+                      <Text style={styles.qrTitle}>Scan & Pay {fmt(qrPayableAmount)}</Text>
                       <Text style={styles.qrSub}>GPay • PhonePe • Paytm • UPI ({upiId})</Text>
                     </View>
                   ) : (
@@ -254,7 +332,7 @@ export default function SettleBillModal({
               </View>
               <Text style={[styles.settledAmount, { color: colors.text }]}>{fmt(settledBill.total)}</Text>
               <Text style={[styles.settledMeta, { color: colors.textMuted }]}>
-                Table {tableNumber} is now free • {settledBill.invoiceNumber}
+                {displayTableLabel} is now free • {settledBill.invoiceNumber}
               </Text>
 
               <TouchableOpacity

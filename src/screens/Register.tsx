@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView, Linking } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { api, setAuthToken } from '../api';
+import { api, setAuthToken, WEB_ORIGIN } from '../api';
 import { useAppTheme } from '../theme';
 
 export default function Register({ onRegister, onNavigateLogin }: { onRegister: (user: any) => void, onNavigateLogin: () => void }) {
@@ -73,6 +73,16 @@ export default function Register({ onRegister, onNavigateLogin }: { onRegister: 
       <TouchableOpacity onPress={onNavigateLogin} style={styles.linkBtn}>
         <Text style={styles.linkText}>Already have an account? Sign In</Text>
       </TouchableOpacity>
+
+      <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, marginTop: 18 }}>
+        <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/privacy`).catch(() => {})}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted }}>Privacy Policy</Text>
+        </TouchableOpacity>
+        <Text style={{ fontSize: 12, color: colors.textMuted }}>•</Text>
+        <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/terms`).catch(() => {})}>
+          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted }}>Terms</Text>
+        </TouchableOpacity>
+      </View>
     </ScrollView>
   );
 }

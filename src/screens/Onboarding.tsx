@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Linking } from 'react-native';
 import { api, setAuthToken } from '../api';
 import { showToast } from '../utils/toast';
 import { useAppTheme } from '../theme';
@@ -102,6 +102,32 @@ export default function Onboarding({
           >
             {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Activate Restaurant</Text>}
           </TouchableOpacity>
+
+          <View style={styles.supportBox}>
+            <Text style={styles.supportTitle}>Don&apos;t have a BIC Code yet?</Text>
+            <Text style={styles.supportDesc}>Contact support to get your restaurant activation BIC number:</Text>
+            <View style={styles.supportActions}>
+              <TouchableOpacity
+                style={styles.supportBtn}
+                onPress={() => Linking.openURL('tel:+918107327289')}
+              >
+                <Text style={styles.supportBtnText}>Call +91 8107327289</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.supportBtn, styles.whatsappBtn]}
+                onPress={() =>
+                  Linking.openURL(
+                    'https://wa.me/918107327289?text=' +
+                      encodeURIComponent(
+                        `Hi! I want a BIC activation code for AtithiFlow${hotelName.trim() ? ` (${hotelName.trim()})` : ''}.`
+                      )
+                  )
+                }
+              >
+                <Text style={styles.supportBtnText}>WhatsApp</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
       ) : (
         <View style={styles.formCard}>
@@ -152,6 +178,24 @@ const styles = StyleSheet.create({
   bicInput: { borderColor: '#111827', borderWidth: 2, fontSize: 20, textAlign: 'center', letterSpacing: 6, fontWeight: 'bold' },
   button: { backgroundColor: '#111827', padding: 17, borderRadius: 12, alignItems: 'center', marginTop: 4 },
   buttonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  supportBox: {
+    marginTop: 16,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#e5e7eb',
+    alignItems: 'center',
+  },
+  supportTitle: { fontSize: 13, fontWeight: '700', color: '#111827', marginBottom: 3 },
+  supportDesc: { fontSize: 12, color: '#6b7280', textAlign: 'center', marginBottom: 10 },
+  supportActions: { flexDirection: 'row', gap: 10 },
+  supportBtn: {
+    backgroundColor: '#1f2937',
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+  },
+  whatsappBtn: { backgroundColor: '#15803d' },
+  supportBtnText: { color: '#fff', fontWeight: '700', fontSize: 12 },
   logoutBtn: { marginTop: 22, alignItems: 'center' },
   logoutText: { color: '#ef4444', fontWeight: '700', fontSize: 14 },
 });

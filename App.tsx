@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { StatusBar, StyleSheet, View, Text, TouchableOpacity, Alert } from 'react-native';
+import { StatusBar, StyleSheet, View, Text, TouchableOpacity, Alert, AppState } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Login from './src/screens/Login';
 import Register from './src/screens/Register';
@@ -20,6 +20,42 @@ import { playAlertSound } from './src/utils/alertSound';
 import { Toast, showToast } from './src/utils/toast';
 import AppSidebar, { HotelSummary } from './src/components/AppSidebar';
 import { ThemeProvider, useAppTheme } from './src/theme';
+import { initMobileSentry, setSentryUser, captureMobileException, wrapWithSentry } from './src/utils/sentry';
+
+initMobileSentry();
+
+class MobileErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+  componentDidCatch(error: Error) {
+    captureMobileException(error, { source: 'MobileErrorBoundary' });
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <SafeAreaView style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#f8fafc' }}>
+          <Text style={{ fontSize: 18, fontWeight: '800', color: '#0f172a', marginBottom: 8 }}>Something went wrong</Text>
+          <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center', marginBottom: 16 }}>{this.state.message}</Text>
+          <TouchableOpacity
+            onPress={() => this.setState({ hasError: false, message: '' })}
+            style={{ backgroundColor: '#0ea5e9', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 }}
+          >
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>Reload Screen</Text>
+          </TouchableOpacity>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function AppContent() {
   const { colors, isDark } = useAppTheme();
@@ -53,7 +89,11 @@ function AppContent() {
           setBillAlerts(
             data.map((s: any) => ({
               sessionId: String(s._id),
-              tableNumber: String(s.tableId?.number || 'Table'),
+              tableNumber: s.isCounter
+                ? s.token
+                  ? `Counter ${s.token}`
+                  : 'Counter'
+                : String(s.tableId?.number || 'Table'),
               total: Number(s.totals?.total || 0),
             }))
           );
@@ -74,11 +114,13 @@ function AppContent() {
 
     socket.on('connect', () => {
       socket.emit('join:hotel', activeHotelIdForEffects);
+      syncBillAlerts();
     });
 
     socket.on('waiter:billRequested', (payload: any) => {
       if (!canHandleBills) return;
       const tbl = String(payload?.tableNumber || payload?.tableName || 'Table');
+      const label = /^counter/i.test(tbl) ? tbl : `Table ${tbl}`;
       const amt = Number(payload?.totals?.total || 0);
       const sid = String(payload?.sessionId || `tmp-${Date.now()}`);
       playAlertSound('bill', [0, 350, 120, 350, 120, 350]);
@@ -87,7 +129,7 @@ function AppContent() {
         return [{ sessionId: sid, tableNumber: tbl, total: amt }, ...filtered];
       });
       showToast(
-        amt > 0 ? `🧾 Table ${tbl} requested bill (₹${amt.toFixed(0)})!` : `🧾 Table ${tbl} requested the bill!`,
+        amt > 0 ? `🧾 ${label} requested bill (₹${amt.toFixed(0)})!` : `🧾 ${label} requested the bill!`,
         'info'
       );
     });
@@ -102,21 +144,42 @@ function AppContent() {
     });
 
     socket.on('kitchen:newOrder', (order: any) => {
+      if (user.role === 'WAITER') return;
       playAlertSound('order', [0, 260, 100, 260]);
-      showToast(`🔔 New Order — Table ${order?.tableId?.number ?? ''}`, 'success');
+      const isCounter = Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')));
+      const label = isCounter
+        ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+        : `Table ${order?.tableId?.number ?? ''}`;
+      showToast(`🔔 New Order — ${label}`, 'success');
     });
 
     socket.on('waiter:orderReady', (order: any) => {
+      if (user.role === 'KITCHEN') return;
       playAlertSound('ready', [0, 220, 100, 220]);
-      showToast(`🍽️ Table ${order?.tableId?.number ?? ''} order is READY!`, 'success');
+      const isCounter = Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')));
+      const label = isCounter
+        ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+        : `Table ${order?.tableId?.number ?? ''}`;
+      showToast(`🍽️ ${label} order is READY!`, 'success');
     });
 
-    const poll = setInterval(syncBillAlerts, 25000);
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') syncBillAlerts();
+    });
+
+    // Only fallback poll if Socket.IO is disconnected and app is in foreground
+    const poll = setInterval(() => {
+      if (AppState.currentState === 'active' && !socket.connected) {
+        syncBillAlerts();
+      }
+    }, 30000);
+
     return () => {
       socket.disconnect();
+      appSub.remove();
       clearInterval(poll);
     };
-  }, [user, activeHotelIdForEffects]);
+  }, [user?._id, user?.role, activeHotelIdForEffects]);
 
   // Auto-login: load stored token on app start
   useEffect(() => {
@@ -139,6 +202,7 @@ function AppContent() {
 
   const handleSetUser = (u: any) => {
     setUser(u);
+    setSentryUser(u);
     if (u) {
       const userHotels: HotelSummary[] = u.hotels || [];
       setHotels(userHotels);
@@ -359,7 +423,15 @@ function AppContent() {
               {user.name?.split(' ')[0] || 'User'}
             </Text>
             <Text style={[styles.userRoleTag, { color: colors.primary }]}>
-              {user.role === 'HOTEL_OWNER' ? 'Owner' : user.role === 'HOTEL_ADMIN' ? 'Manager' : 'Staff'}
+              {user.role === 'HOTEL_OWNER'
+                ? 'Owner'
+                : user.role === 'HOTEL_ADMIN'
+                ? 'Manager'
+                : user.role === 'KITCHEN'
+                ? 'Chef'
+                : user.role === 'WAITER'
+                ? 'Waiter'
+                : 'Staff'}
             </Text>
           </View>
           
@@ -420,13 +492,17 @@ function AppContent() {
   );
 }
 
-export default function App() {
+function App() {
   return (
-    <ThemeProvider>
-      <AppContent />
-    </ThemeProvider>
+    <MobileErrorBoundary>
+      <ThemeProvider>
+        <AppContent />
+      </ThemeProvider>
+    </MobileErrorBoundary>
   );
 }
+
+export default wrapWithSentry(App);
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#f9fafb' },

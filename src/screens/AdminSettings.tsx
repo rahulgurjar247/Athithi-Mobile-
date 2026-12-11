@@ -8,10 +8,12 @@ import {
   ActivityIndicator, 
   Alert, 
   Modal, 
-  TextInput 
+  TextInput,
+  Switch,
+  Linking,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { api } from '../api';
+import { api, WEB_ORIGIN } from '../api';
 import RestaurantQR from './RestaurantQR';
 import { APP_THEMES, ThemeId, useAppTheme } from '../theme';
 import { showToast } from '../utils/toast';
@@ -23,6 +25,22 @@ interface AdminSettingsProps {
   onHotelUpdated?: (updatedHotel: any) => void;
   onLogout?: () => void;
 }
+
+type StaffRoleOption = 'KITCHEN' | 'WAITER' | 'STAFF' | 'HOTEL_ADMIN';
+
+const STAFF_ROLES: {
+  key: StaffRoleOption;
+  label: string;
+  badge: string;
+  sub: string;
+  bg: string;
+  color: string;
+}[] = [
+  { key: 'KITCHEN', label: 'Chef Only', badge: 'CHEF', sub: 'Kitchen KDS only', bg: '#ffedd5', color: '#c2410c' },
+  { key: 'WAITER', label: 'Waiter', badge: 'WAITER', sub: 'Orders, Tables & Bills', bg: '#e0f2fe', color: '#0369a1' },
+  { key: 'STAFF', label: 'All-in-One', badge: 'STAFF', sub: 'Kitchen + Waiter', bg: '#ecfdf5', color: '#047857' },
+  { key: 'HOTEL_ADMIN', label: 'Manager', badge: 'MANAGER', sub: 'Menu, Tables & Staff', bg: '#f3e8ff', color: '#7e22ce' },
+];
 
 export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, onLogout }: AdminSettingsProps) {
   const { themeId, setThemeId, colors } = useAppTheme();
@@ -41,25 +59,44 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
   const [editPhone, setEditPhone] = useState(hotel?.phone || '');
   const [editGstin, setEditGstin] = useState(hotel?.gstin || '');
   const [editUpiId, setEditUpiId] = useState(hotel?.settings?.upiId || '');
+  const [editGstEnabled, setEditGstEnabled] = useState<boolean>(
+    hotel?.settings?.gstEnabled !== undefined
+      ? Boolean(hotel.settings.gstEnabled)
+      : (Number(hotel?.settings?.cgstRate ?? 0) + Number(hotel?.settings?.sgstRate ?? 0)) > 0
+  );
   const [editCgst, setEditCgst] = useState(String(hotel?.settings?.cgstRate ?? 2.5));
   const [editSgst, setEditSgst] = useState(String(hotel?.settings?.sgstRate ?? 2.5));
+  const [editCustomerOrdering, setEditCustomerOrdering] = useState<boolean>(
+    hotel?.settings?.customerOrderingEnabled !== false
+  );
   const [savingHotel, setSavingHotel] = useState(false);
   
   // Add Staff Form
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
-  const [staffRole, setStaffRole] = useState<'STAFF' | 'HOTEL_ADMIN'>('STAFF');
+  const [staffRole, setStaffRole] = useState<StaffRoleOption>('WAITER');
   const [savingStaff, setSavingStaff] = useState(false);
+  const [roleEditTarget, setRoleEditTarget] = useState<{ userId: string; name: string; role: string } | null>(null);
+
+  // Delete Account Modal
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const fetchData = async () => {
     try {
-      const [staffRes, limitsRes] = await Promise.all([
+      const [staffRes, limitsRes, hotelsRes] = await Promise.all([
         api.get('/admin/staff'),
-        api.get('/admin/limits')
+        api.get('/admin/limits'),
+        api.get('/admin/hotels').catch(() => ({ data: null })),
       ]);
       setStaffList(staffRes.data || []);
       setLimitsData(limitsRes.data || null);
+      if (Array.isArray(hotelsRes?.data)) {
+        const fresh = hotelsRes.data.find((h: any) => h._id === hotelId) || hotelsRes.data[0];
+        if (fresh) onHotelUpdated?.(fresh);
+      }
     } catch (err: any) {
       console.log('Error fetching settings data:', err);
     } finally {
@@ -69,7 +106,24 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [hotelId]);
+
+  useEffect(() => {
+    if (!hotel) return;
+    setEditName(hotel.name || '');
+    setEditAddress(hotel.address || '');
+    setEditPhone(hotel.phone || '');
+    setEditGstin(hotel.gstin || '');
+    setEditUpiId(hotel.settings?.upiId || '');
+    setEditGstEnabled(
+      hotel.settings?.gstEnabled !== undefined
+        ? Boolean(hotel.settings.gstEnabled)
+        : (Number(hotel.settings?.cgstRate ?? 0) + Number(hotel.settings?.sgstRate ?? 0)) > 0
+    );
+    setEditCgst(String(hotel.settings?.cgstRate ?? 2.5));
+    setEditSgst(String(hotel.settings?.sgstRate ?? 2.5));
+    setEditCustomerOrdering(hotel.settings?.customerOrderingEnabled !== false);
+  }, [hotel]);
 
   const openEditHotel = () => {
     setEditName(hotel?.name || '');
@@ -77,8 +131,14 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
     setEditPhone(hotel?.phone || '');
     setEditGstin(hotel?.gstin || '');
     setEditUpiId(hotel?.settings?.upiId || '');
+    setEditGstEnabled(
+      hotel?.settings?.gstEnabled !== undefined
+        ? Boolean(hotel.settings.gstEnabled)
+        : (Number(hotel?.settings?.cgstRate ?? 0) + Number(hotel?.settings?.sgstRate ?? 0)) > 0
+    );
     setEditCgst(String(hotel?.settings?.cgstRate ?? 2.5));
     setEditSgst(String(hotel?.settings?.sgstRate ?? 2.5));
+    setEditCustomerOrdering(hotel?.settings?.customerOrderingEnabled !== false);
     setShowEditHotelModal(true);
   };
 
@@ -95,12 +155,21 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
         phone: editPhone.trim(),
         gstin: editGstin.trim().toUpperCase(),
         upiId: editUpiId.trim(),
+        gstEnabled: editGstEnabled,
         cgstRate: Number(editCgst) || 0,
         sgstRate: Number(editSgst) || 0,
+        customerOrderingEnabled: editCustomerOrdering,
       });
       onHotelUpdated?.(data);
       setShowEditHotelModal(false);
-      showToast('Hotel settings saved!', 'success');
+      if (data?.settings?.gstEnabled === undefined || data?.settings?.customerOrderingEnabled === undefined) {
+        Alert.alert(
+          'Backend Update Pending',
+          'App is connected to an older backend server that does not support GST / QR Ordering toggles yet. Deploy the latest server code or switch USE_LOCAL_IN_DEV = true in mobile/src/config.ts.'
+        );
+      } else {
+        showToast('Hotel settings saved!', 'success');
+      }
     } catch (err: any) {
       Alert.alert('Error', err.response?.data?.message || 'Failed to update hotel settings');
     } finally {
@@ -134,11 +203,12 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
     }
   };
 
-  const handleToggleRole = async (userId: string, currentRole: string) => {
-    const nextRole = currentRole === 'STAFF' ? 'HOTEL_ADMIN' : 'STAFF';
+  const handleChangeStaffRole = async (userId: string, nextRole: StaffRoleOption) => {
     try {
       await api.patch(`/admin/staff/${userId}/role`, { role: nextRole });
+      setRoleEditTarget(null);
       fetchData();
+      showToast('Role updated!', 'success');
     } catch (err: any) {
       Alert.alert('Error', err.response?.data?.message || 'Failed to update role');
     }
@@ -173,6 +243,25 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
         }
       ]
     );
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!deletePassword.trim()) {
+      Alert.alert('Password Required', 'Enter your current password to permanently delete your account.');
+      return;
+    }
+    setDeletingAccount(true);
+    try {
+      await api.delete('/auth/account', { data: { password: deletePassword } });
+      setShowDeleteModal(false);
+      setDeletePassword('');
+      showToast('Account permanently deleted', 'info');
+      onLogout?.();
+    } catch (err: any) {
+      Alert.alert('Delete Failed', err.response?.data?.message || 'Incorrect password or failed to delete account.');
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   if (loading) {
@@ -235,8 +324,10 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
             <Feather name="edit-3" size={18} color={colors.primary} />
           </View>
           <View style={styles.menuRowText}>
-            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Edit Hotel Details & GST</Text>
-            <Text style={[styles.menuRowSub, { color: colors.textMuted }]}>Update name, address, phone & tax rates</Text>
+            <Text style={[styles.menuRowTitle, { color: colors.text }]}>Edit Hotel, Tax &amp; Order Mode</Text>
+            <Text style={[styles.menuRowSub, { color: colors.textMuted }]}>
+              GST {editGstEnabled ? 'ON' : 'OFF'} • {editCustomerOrdering ? 'QR + Staff Ordering' : 'Waiter-Only POS'}
+            </Text>
           </View>
           <Feather name="chevron-right" size={18} color={colors.textMuted} />
         </TouchableOpacity>
@@ -325,23 +416,20 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
                   <View style={[styles.roleBadge, { backgroundColor: '#fef3c7' }]}>
                     <Text style={[styles.roleText, { color: '#b45309' }]}>👑 OWNER</Text>
                   </View>
-                ) : (
-                  <TouchableOpacity
-                    onPress={() => handleToggleRole(member._id, member.role)}
-                    style={[
-                      styles.roleBadge, 
-                      { backgroundColor: member.role === 'HOTEL_ADMIN' ? '#f3e8ff' : '#ecfdf5' }
-                    ]}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={[
-                      styles.roleText, 
-                      { color: member.role === 'HOTEL_ADMIN' ? '#7e22ce' : '#047857' }
-                    ]}>
-                      {member.role === 'HOTEL_ADMIN' ? 'MANAGER ✎' : 'STAFF ✎'}
-                    </Text>
-                  </TouchableOpacity>
-                )}
+                ) : (() => {
+                  const rMeta = STAFF_ROLES.find((r) => r.key === member.role) || STAFF_ROLES[2];
+                  return (
+                    <TouchableOpacity
+                      onPress={() => setRoleEditTarget({ userId: member._id, name: member.name, role: member.role })}
+                      style={[styles.roleBadge, { backgroundColor: rMeta.bg }]}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={[styles.roleText, { color: rMeta.color }]}>
+                        {rMeta.badge} ✎
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })()}
               </View>
 
               {!isOwner && (
@@ -372,24 +460,101 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
 
       {/* Account & Sign Out Section */}
       {onLogout && (
-        <View style={styles.section}>
-          <Text style={styles.sectionHeader}>Account</Text>
-          <Text style={styles.accountEmail}>{user?.email}</Text>
+        <View style={[styles.section, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Text style={[styles.sectionHeader, { color: colors.text }]}>Account &amp; Privacy</Text>
+          <Text style={[styles.accountEmail, { color: colors.textMuted }]}>{user?.email}</Text>
+
           <TouchableOpacity
-            onPress={() => {
-              Alert.alert('Sign Out', 'Do you want to log out of this account?', [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Log Out', style: 'destructive', onPress: onLogout },
-              ]);
-            }}
-            style={styles.signOutBtn}
-            activeOpacity={0.8}
+            onPress={() => Linking.openURL(`${WEB_ORIGIN}/privacy`).catch(() => showToast('Unable to open link', 'error'))}
+            style={[styles.menuRow, { marginTop: 0, marginBottom: 8 }]}
+            activeOpacity={0.7}
           >
-            <Feather name="log-out" size={16} color="#dc2626" />
-            <Text style={styles.signOutBtnText}>Log Out</Text>
+            <View style={[styles.iconBox, { backgroundColor: '#f1f5f9' }]}>
+              <Feather name="shield" size={16} color="#475569" />
+            </View>
+            <View style={styles.menuRowText}>
+              <Text style={[styles.menuRowTitle, { color: colors.text }]}>Privacy Policy &amp; Terms</Text>
+              <Text style={[styles.menuRowSub, { color: colors.textMuted }]}>Data safety &amp; account deletion policy</Text>
+            </View>
+            <Feather name="external-link" size={16} color={colors.textMuted} />
           </TouchableOpacity>
+
+          <View style={{ gap: 10 }}>
+            <TouchableOpacity
+              onPress={() => {
+                Alert.alert('Sign Out', 'Do you want to log out of this account?', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Log Out', style: 'destructive', onPress: onLogout },
+                ]);
+              }}
+              style={styles.signOutBtn}
+              activeOpacity={0.8}
+            >
+              <Feather name="log-out" size={16} color="#dc2626" />
+              <Text style={styles.signOutBtnText}>Log Out</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => {
+                setDeletePassword('');
+                setShowDeleteModal(true);
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                borderRadius: 12,
+                paddingVertical: 11,
+                borderWidth: 1,
+                borderColor: '#fca5a5',
+                backgroundColor: 'transparent',
+              }}
+              activeOpacity={0.8}
+            >
+              <Feather name="trash-2" size={15} color="#b91c1c" />
+              <Text style={{ color: '#b91c1c', fontSize: 13, fontWeight: '800' }}>Delete Account Permanently</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
+
+      {/* Delete Account Confirmation Modal */}
+      <Modal visible={showDeleteModal} transparent animationType="fade" onRequestClose={() => setShowDeleteModal(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.addModalCard, { backgroundColor: colors.surface }]}>
+            <View style={styles.addModalHeader}>
+              <Text style={[styles.addModalTitle, { color: '#b91c1c' }]}>Delete Account</Text>
+              <TouchableOpacity onPress={() => setShowDeleteModal(false)}>
+                <Feather name="x" size={20} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <Text style={{ fontSize: 13, color: colors.textMuted, marginBottom: 12, lineHeight: 19 }}>
+              This permanently erases your login credentials and profile access. If you are the only user on this
+              restaurant, the restaurant will be deactivated.
+            </Text>
+            <TextInput
+              placeholder="Enter current password to confirm"
+              placeholderTextColor={colors.textMuted}
+              value={deletePassword}
+              onChangeText={setDeletePassword}
+              secureTextEntry
+              style={[styles.input, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+            />
+            <TouchableOpacity
+              onPress={handleDeleteAccount}
+              disabled={deletingAccount}
+              style={[styles.submitBtn, { backgroundColor: '#dc2626', opacity: deletingAccount ? 0.6 : 1 }]}
+            >
+              {deletingAccount ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.submitBtnText}>Confirm Permanent Delete</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* Edit Hotel Modal */}
       <Modal visible={showEditHotelModal} transparent animationType="fade" onRequestClose={() => setShowEditHotelModal(false)}>
@@ -440,23 +605,45 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
               autoCapitalize="none"
               style={[styles.input, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
             />
-            <View style={{ flexDirection: 'row', gap: 10 }}>
-              <TextInput
-                placeholder="CGST %"
-                placeholderTextColor={colors.textMuted}
-                value={editCgst}
-                onChangeText={setEditCgst}
-                keyboardType="numeric"
-                style={[styles.input, { flex: 1, backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
-              />
-              <TextInput
-                placeholder="SGST %"
-                placeholderTextColor={colors.textMuted}
-                value={editSgst}
-                onChangeText={setEditSgst}
-                keyboardType="numeric"
-                style={[styles.input, { flex: 1, backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
-              />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surfaceAlt, marginBottom: 10, borderWidth: 1, borderColor: colors.border }}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>GST / Tax Billing</Text>
+                <Text style={{ fontSize: 11, color: colors.textMuted }}>
+                  {editGstEnabled ? 'CGST & SGST active on bills' : 'Non-GST mode (0% tax)'}
+                </Text>
+              </View>
+              <Switch value={editGstEnabled} onValueChange={setEditGstEnabled} />
+            </View>
+
+            {editGstEnabled && (
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TextInput
+                  placeholder="CGST %"
+                  placeholderTextColor={colors.textMuted}
+                  value={editCgst}
+                  onChangeText={setEditCgst}
+                  keyboardType="numeric"
+                  style={[styles.input, { flex: 1, backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+                />
+                <TextInput
+                  placeholder="SGST %"
+                  placeholderTextColor={colors.textMuted}
+                  value={editSgst}
+                  onChangeText={setEditSgst}
+                  keyboardType="numeric"
+                  style={[styles.input, { flex: 1, backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+                />
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surfaceAlt, marginBottom: 12, borderWidth: 1, borderColor: colors.border }}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>Customer QR Ordering</Text>
+                <Text style={{ fontSize: 11, color: colors.textMuted }}>
+                  {editCustomerOrdering ? 'Customers can order via QR + Staff POS' : 'Printed menu — Waiters punch orders'}
+                </Text>
+              </View>
+              <Switch value={editCustomerOrdering} onValueChange={setEditCustomerOrdering} />
             </View>
 
             <TouchableOpacity
@@ -519,28 +706,27 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
             />
 
             <Text style={styles.rolePickerLabel}>Select Role:</Text>
-            <View style={styles.rolePickerRow}>
-              <TouchableOpacity
-                onPress={() => setStaffRole('STAFF')}
-                style={[styles.roleSelectBtn, staffRole === 'STAFF' && styles.roleSelectBtnActive]}
-                activeOpacity={0.7}
-              >
-                <Text style={[styles.roleSelectText, staffRole === 'STAFF' && styles.roleSelectTextActive]}>
-                  Floor Staff
-                </Text>
-                <Text style={styles.roleSelectSub}>Kitchen + Waiter</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setStaffRole('HOTEL_ADMIN')}
-                style={[styles.roleSelectBtn, staffRole === 'HOTEL_ADMIN' && styles.roleSelectBtnActive]}
-                activeOpacity={0.7}
-              >
-                <Text style={[styles.roleSelectText, staffRole === 'HOTEL_ADMIN' && styles.roleSelectTextActive]}>
-                  Manager
-                </Text>
-                <Text style={styles.roleSelectSub}>Menu & Tables</Text>
-              </TouchableOpacity>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+              {STAFF_ROLES.map((r) => {
+                const active = staffRole === r.key;
+                return (
+                  <TouchableOpacity
+                    key={r.key}
+                    onPress={() => setStaffRole(r.key)}
+                    style={[
+                      styles.roleSelectBtn,
+                      { width: '48%', flex: 0 },
+                      active && styles.roleSelectBtnActive,
+                    ]}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[styles.roleSelectText, active && styles.roleSelectTextActive]}>
+                      {r.label}
+                    </Text>
+                    <Text style={styles.roleSelectSub}>{r.sub}</Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
             <TouchableOpacity
@@ -555,6 +741,44 @@ export default function AdminSettings({ hotelId, hotel, user, onHotelUpdated, on
                 <Text style={styles.submitBtnText}>Add Member</Text>
               )}
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      {/* Change Staff Role Modal */}
+      <Modal visible={roleEditTarget !== null} transparent animationType="fade" onRequestClose={() => setRoleEditTarget(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.addModalCard, { backgroundColor: colors.surface }]}>
+            <View style={styles.addModalHeader}>
+              <Text style={[styles.addModalTitle, { color: colors.text }]}>
+                Change Role • {roleEditTarget?.name || ''}
+              </Text>
+              <TouchableOpacity onPress={() => setRoleEditTarget(null)}>
+                <Feather name="x" size={20} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <View style={{ gap: 8 }}>
+              {STAFF_ROLES.map((r) => {
+                const active = roleEditTarget?.role === r.key;
+                return (
+                  <TouchableOpacity
+                    key={r.key}
+                    onPress={() => roleEditTarget && handleChangeStaffRole(roleEditTarget.userId, r.key)}
+                    style={[
+                      styles.roleSelectBtn,
+                      { flex: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+                      active && styles.roleSelectBtnActive,
+                    ]}
+                    activeOpacity={0.75}
+                  >
+                    <View>
+                      <Text style={[styles.roleSelectText, active && styles.roleSelectTextActive]}>{r.label}</Text>
+                      <Text style={styles.roleSelectSub}>{r.sub}</Text>
+                    </View>
+                    {active && <Feather name="check" size={16} color="#0ea5e9" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
         </View>
       </Modal>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, Vibration } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, Vibration, AppState } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
 import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
@@ -18,9 +18,20 @@ interface Order {
   _id: string;
   status: 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY';
   tableId?: { number: string; name: string };
+  sessionId?: { _id?: string; token?: string | null; isCounter?: boolean } | string;
   items: OrderItem[];
   note?: string;
   createdAt: string;
+}
+
+function formatOrderTableLabel(order?: Partial<Order> | null): string {
+  const rawNum = order?.tableId?.number;
+  const sess = typeof order?.sessionId === 'object' ? order?.sessionId : null;
+  const isCounter = Boolean(sess?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(rawNum || '')));
+  if (isCounter) {
+    return sess?.token ? `Counter ${sess.token}` : 'Counter / Parcel';
+  }
+  return `Table ${rawNum ?? '—'}`;
 }
 
 // How long ago an order was placed (human-readable)
@@ -53,7 +64,7 @@ export default function KitchenBoard() {
       const { data } = await api.get('/kitchen/orders');
       // Detect NEW orders to alert chef
       const incoming = data as Order[];
-      const newOnes = incoming.filter(o => !prevOrderIds.current.has(o._id) && o.status === 'PLACED');
+      const newOnes = incoming.filter(o => !prevOrderIds.current.has(o._id) && ['PLACED', 'ACCEPTED'].includes(o.status));
       if (newOnes.length > 0 && prevOrderIds.current.size > 0) {
         // Vibrate + Toast alert for kitchen staff
         Vibration.vibrate([0, 300, 100, 300, 100, 300]);
@@ -95,7 +106,7 @@ export default function KitchenBoard() {
       if (!prevOrderIds.current.has(order._id)) {
         prevOrderIds.current.add(order._id);
         Vibration.vibrate([0, 400, 100, 400, 100, 400]);
-        showToast(`🔔 New Order — Table ${order.tableId?.number ?? '?'}`, 'success');
+        showToast(`🔔 New Order — ${formatOrderTableLabel(order)}`, 'success');
       }
       setOrders(prev => (prev.find(o => o._id === order._id) ? prev : [order, ...prev]));
     });
@@ -110,11 +121,19 @@ export default function KitchenBoard() {
       });
     });
 
-    // Fallback polling every 15s (in case socket drops)
-    const interval = setInterval(fetchOrders, 15000);
+    // Fallback polling only when Socket.IO is disconnected and app is in foreground
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') fetchOrders();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active' && !socket.connected) {
+        fetchOrders();
+      }
+    }, 30000);
 
     return () => {
       socket.disconnect();
+      appSub.remove();
       clearInterval(interval);
     };
   }, []);
@@ -167,7 +186,7 @@ export default function KitchenBoard() {
               <View style={styles.cardHeader}>
                 <View style={styles.tableRow}>
                   <Feather name="layout" size={16} color="#374151" />
-                  <Text style={styles.tableText}>Table {order.tableId?.number ?? '—'}</Text>
+                  <Text style={styles.tableText}>{formatOrderTableLabel(order)}</Text>
                 </View>
                 <View style={styles.rightMeta}>
                   <Text style={[styles.timeText, { color: urgency }]}>{timeAgo(order.createdAt)}</Text>
@@ -224,7 +243,7 @@ export default function KitchenBoard() {
             {readyOrders.map(order => (
               <View key={order._id} style={[styles.card, styles.cardReady]}>
                 <View style={styles.cardHeader}>
-                  <Text style={styles.tableText}>Table {order.tableId?.number ?? '—'}</Text>
+                  <Text style={styles.tableText}>{formatOrderTableLabel(order)}</Text>
                   <Text style={{ color: '#10b981', fontWeight: '700', fontSize: 13 }}>READY</Text>
                 </View>
                 <View style={styles.items}>

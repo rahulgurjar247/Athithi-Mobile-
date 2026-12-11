@@ -124,20 +124,31 @@ export default function BillsView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
                     <View>
                       <Text style={[styles.invText, { color: colors.text }]}>{bill.invoiceNumber}</Text>
                       <Text style={[styles.metaTxt, { color: colors.textMuted }]}>
-                        Table {bill.tableNumber || 'Direct'} • {dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {bill.tableNumber
+                          ? /^counter/i.test(String(bill.tableNumber))
+                            ? bill.tableNumber
+                            : `Table ${bill.tableNumber}`
+                          : 'Direct'} • {dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         {(bill.customerName || bill.customerPhone)
                           ? ` • ${[bill.customerName, bill.customerPhone].filter(Boolean).join(' • ')}`
                           : ''}
                       </Text>
                     </View>
                     <View style={styles.paidPill}>
-                      <Text style={styles.paidText}>{bill.method || 'PAID'}</Text>
+                      <Text style={styles.paidText}>
+                        {bill.method === 'SPLIT' && bill.paymentBreakdown
+                          ? `SPLIT (₹${Number(bill.paymentBreakdown.cash || 0).toFixed(0)}+₹${Number(bill.paymentBreakdown.upi || 0).toFixed(0)})`
+                          : bill.method || 'PAID'}
+                      </Text>
                     </View>
                   </View>
 
                   <View style={[styles.summaryStrip, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]}>
                     <Text style={[styles.breakText, { color: colors.textMuted }]}>
-                      Sub {fmt(bill.subtotal)} • CGST {fmt(bill.cgst)} • SGST {fmt(bill.sgst)}
+                      Sub {fmt(bill.subtotal)}
+                      {((bill.cgst || 0) + (bill.sgst || 0)) > 0
+                        ? ` • CGST ${fmt(bill.cgst)} • SGST ${fmt(bill.sgst)}`
+                        : ''}
                       {(bill.discount || 0) > 0 ? ` • Disc -${fmt(bill.discount)}` : ''}
                     </Text>
                     <Text style={[styles.totalText, { color: colors.text }]}>{fmt(bill.total)}</Text>

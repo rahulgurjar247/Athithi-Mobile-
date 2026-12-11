@@ -9,9 +9,10 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Linking,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { api, setAuthToken } from '../api';
+import { api, setAuthToken, WEB_ORIGIN } from '../api';
 import { showToast } from '../utils/toast';
 import { APP_THEMES, ThemeId, useAppTheme } from '../theme';
 
@@ -20,7 +21,17 @@ export interface HotelSummary {
   name: string;
   address?: string;
   phone?: string;
+  gstin?: string;
   joinCode?: string;
+  settings?: {
+    gstEnabled?: boolean;
+    taxRate?: number;
+    cgstRate?: number;
+    sgstRate?: number;
+    customerOrderingEnabled?: boolean;
+    requireStaffConfirm?: boolean;
+    upiId?: string;
+  };
 }
 
 interface AppSidebarProps {
@@ -52,6 +63,7 @@ export default function AppSidebar({
 
   // Add Hotel state
   const [newName, setNewName] = useState('');
+  const [newBicCode, setNewBicCode] = useState('');
   const [newAddress, setNewAddress] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [savingAdd, setSavingAdd] = useState(false);
@@ -79,10 +91,15 @@ export default function AppSidebar({
       showToast('Hotel name is required', 'error');
       return;
     }
+    if (newBicCode.trim().length !== 6) {
+      showToast('Enter 6-digit BIC code (Call +91 8107327289)', 'error');
+      return;
+    }
     setSavingAdd(true);
     try {
       const { data: created } = await api.post('/admin/hotels', {
         name: newName.trim(),
+        bicCode: newBicCode.trim(),
         address: newAddress.trim() || 'Address not specified',
         phone: newPhone.trim(),
       });
@@ -90,6 +107,7 @@ export default function AppSidebar({
       onHotelsUpdated(updated, created);
       setAddModalOpen(false);
       setNewName('');
+      setNewBicCode('');
       setNewAddress('');
       setNewPhone('');
       onClose();
@@ -251,8 +269,16 @@ export default function AppSidebar({
               </View>
             </ScrollView>
 
-            {/* Drawer Footer: Logout */}
-            <View style={[styles.drawerFooter, { borderTopColor: colors.border }]}>
+            {/* Drawer Footer: Privacy + Logout */}
+            <View style={[styles.drawerFooter, { borderTopColor: colors.border, gap: 8 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 14, paddingBottom: 4 }}>
+                <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/privacy`).catch(() => {})}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textMuted }}>Privacy Policy</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => Linking.openURL(`${WEB_ORIGIN}/delete-account`).catch(() => {})}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#dc2626' }}>Delete Account</Text>
+                </TouchableOpacity>
+              </View>
               <TouchableOpacity
                 style={styles.logoutBtn}
                 onPress={() => {
@@ -296,6 +322,21 @@ export default function AppSidebar({
               value={newName}
               onChangeText={setNewName}
             />
+
+            <Text style={styles.inputLabel}>6-Digit BIC Code *</Text>
+            <TextInput
+              style={[styles.input, styles.codeInput]}
+              placeholder="BIC CODE"
+              value={newBicCode}
+              onChangeText={setNewBicCode}
+              keyboardType="number-pad"
+              maxLength={6}
+            />
+            <TouchableOpacity onPress={() => Linking.openURL('tel:+918107327289')}>
+              <Text style={styles.bicHelpText}>
+                Need a BIC code? Call / WhatsApp +91 8107327289
+              </Text>
+            </TouchableOpacity>
 
             <Text style={styles.inputLabel}>Address</Text>
             <TextInput
@@ -537,4 +578,5 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   primaryBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
+  bicHelpText: { fontSize: 11, color: '#0284c7', fontWeight: '700', marginTop: 2, marginBottom: 4 },
 });

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  ActivityIndicator, RefreshControl
+  ActivityIndicator, RefreshControl, AppState
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
@@ -90,14 +90,19 @@ export default function WaiterBoard() {
 
     socket.on('waiter:orderReady', (order: any) => {
       playAlertSound('ready', [0, 250, 100, 250]);
-      showToast(`🍽️ Table ${order?.tableId?.number ?? ''} order is READY!`, 'success');
+      const isCounter = Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')));
+      const label = isCounter
+        ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+        : `Table ${order?.tableId?.number ?? ''}`;
+      showToast(`🍽️ ${label} order is READY!`, 'success');
       fetchOrders();
     });
 
     socket.on('waiter:billRequested', (payload: any) => {
       playAlertSound('bill', [0, 300, 100, 300]);
       const tbl = payload?.tableNumber || payload?.tableName || '';
-      showToast(tbl ? `🧾 Table ${tbl} requested the bill!` : '🧾 A table requested the bill!', 'info');
+      const label = /^counter/i.test(String(tbl)) ? tbl : `Table ${tbl}`;
+      showToast(tbl ? `🧾 ${label} requested the bill!` : '🧾 A table requested the bill!', 'info');
       fetchOrders();
     });
 
@@ -113,9 +118,17 @@ export default function WaiterBoard() {
       fetchOrders();
     });
 
-    const interval = setInterval(fetchOrders, 20000);
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') fetchOrders();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active' && !socket.connected) {
+        fetchOrders();
+      }
+    }, 30000);
     return () => {
       socket.disconnect();
+      appSub.remove();
       clearInterval(interval);
     };
   }, []);
@@ -133,9 +146,13 @@ export default function WaiterBoard() {
   const handleSettleBill = (order: any) => {
     const sid = typeof order?.sessionId === 'object' ? order?.sessionId?._id : order?.sessionId;
     if (!sid) return;
+    const rawNum = order?.tableId?.number || 'Direct';
+    const sessObj = typeof order?.sessionId === 'object' ? order?.sessionId : null;
+    const isCounter = Boolean(sessObj?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(rawNum)));
+    const tblLabel = isCounter ? (sessObj?.token ? `Counter ${sessObj.token}` : 'Counter') : rawNum;
     setSettleTarget({
       sessionId: sid,
-      tableNumber: order?.tableId?.number || 'Direct',
+      tableNumber: tblLabel,
       subtotal: Number(order?.sessionId?.totals?.subtotal ?? order?.subtotal ?? 0),
       cgst: Number(order?.sessionId?.totals?.cgst ?? order?.cgst ?? 0),
       sgst: Number(order?.sessionId?.totals?.sgst ?? order?.sgst ?? 0),
@@ -144,9 +161,12 @@ export default function WaiterBoard() {
   };
 
   const handleSettleRequestedSession = (session: BillRequestSession) => {
+    const rawNum = session.tableId?.number || session.tableId?.name || 'Direct';
+    const isCounter = Boolean((session as any).isCounter || /^(counter|takeaway|parcel)$/i.test(String(rawNum)));
+    const tblLabel = isCounter ? ((session as any).token ? `Counter ${(session as any).token}` : 'Counter') : rawNum;
     setSettleTarget({
       sessionId: session._id,
-      tableNumber: session.tableId?.number || session.tableId?.name || 'Direct',
+      tableNumber: tblLabel,
       subtotal: Number(session.totals?.subtotal ?? 0),
       cgst: Number(session.totals?.cgst ?? 0),
       sgst: Number(session.totals?.sgst ?? 0),
@@ -215,7 +235,9 @@ export default function WaiterBoard() {
                   <View style={styles.billReqTop}>
                     <View>
                       <Text style={[styles.tableText, { color: colors.text }]}>
-                        {isCounter ? 'Counter / Parcel' : `Table ${tNum}`}
+                        {isCounter
+                          ? ((sess as any).token ? `Counter ${(sess as any).token}` : 'Counter / Parcel')
+                          : `Table ${tNum}`}
                       </Text>
                       <Text style={{ fontSize: 12, color: '#be123c', fontWeight: '700', marginTop: 2 }}>
                         Requested {formatBillAge(sess.billRequestedAt || sess.openedAt)}
@@ -253,7 +275,11 @@ export default function WaiterBoard() {
         {orders.map(order => (
           <View key={order._id} style={[styles.card, { backgroundColor: colors.surface }]}>
             <View style={styles.header}>
-              <Text style={[styles.tableText, { color: colors.text }]}>Table {order.tableId?.number ?? '—'}</Text>
+              <Text style={[styles.tableText, { color: colors.text }]}>
+                {Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')))
+                  ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+                  : `Table ${order.tableId?.number ?? '—'}`}
+              </Text>
               <Text style={styles.readyBadge}>READY</Text>
             </View>
 

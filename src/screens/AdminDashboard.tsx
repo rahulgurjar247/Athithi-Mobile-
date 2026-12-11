@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { 
   View, 
   Text, 
@@ -7,10 +7,12 @@ import {
   ScrollView, 
   RefreshControl, 
   ActivityIndicator, 
-  Alert 
+  Alert,
+  AppState,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { api } from '../api';
+import { io } from 'socket.io-client';
+import { api, API_ORIGIN, getActiveHotelId, getAuthToken } from '../api';
 import ManualOrderModal from '../components/ManualOrderModal';
 import { useAppTheme } from '../theme';
 
@@ -26,7 +28,10 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [dateFilter, setDateFilter] = useState<'today' | 'yesterday' | 'all'>('today');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [manualOrderOpen, setManualOrderOpen] = useState(false);
+  const [manualOrderTarget, setManualOrderTarget] = useState<{
+    tableNumber?: string;
+    sessionId?: string | null;
+  } | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -46,12 +51,45 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
     }
   }, [dateFilter, statusFilter]);
 
+  const fetchDataRef = useRef<() => void>(() => {});
+  fetchDataRef.current = fetchData;
+
   useEffect(() => {
     fetchData();
-    // Auto-refresh stats and orders every 30 seconds (or pull to refresh)
-    const interval = setInterval(fetchData, 30000);
-    return () => clearInterval(interval);
   }, [fetchData]);
+
+  useEffect(() => {
+    const socket = io(API_ORIGIN, {
+      transports: ['websocket', 'polling'],
+      auth: { token: getAuthToken() },
+      reconnectionAttempts: 5,
+    });
+    socket.on('connect', () => {
+      const hid = getActiveHotelId();
+      if (hid) socket.emit('join:hotel', hid);
+    });
+    const refreshNow = () => fetchDataRef.current();
+    socket.on('kitchen:newOrder', refreshNow);
+    socket.on('kitchen:orderUpdated', refreshNow);
+    socket.on('order:statusUpdated', refreshNow);
+    socket.on('waiter:billSettled', refreshNow);
+
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') refreshNow();
+    });
+    // Fallback poll only when Socket.IO is disconnected and app is active
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active' && !socket.connected) {
+        refreshNow();
+      }
+    }, 30000);
+
+    return () => {
+      socket.disconnect();
+      appSub.remove();
+      clearInterval(interval);
+    };
+  }, []);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -108,8 +146,10 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
   return (
     <>
     <ManualOrderModal
-      visible={manualOrderOpen}
-      onClose={() => setManualOrderOpen(false)}
+      visible={manualOrderTarget !== null}
+      defaultTableNumber={manualOrderTarget?.tableNumber}
+      defaultSessionId={manualOrderTarget?.sessionId || null}
+      onClose={() => setManualOrderTarget(null)}
       onOrderCreated={fetchData}
       mode="admin"
     />
@@ -129,7 +169,7 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <TouchableOpacity
             style={[styles.syncBtn, { backgroundColor: colors.primary }]}
-            onPress={() => setManualOrderOpen(true)}
+            onPress={() => setManualOrderTarget({ tableNumber: '', sessionId: null })}
             activeOpacity={0.8}
           >
             <Feather name="plus" size={14} color="#fff" />
@@ -325,7 +365,7 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
                     return (
                       <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#e2e8f0', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Text style={{ fontSize: 11, color: '#64748b', fontWeight: '600' }}>
-                          Sub ₹{sub.toFixed(2)} • CGST ₹{cgst.toFixed(2)} • SGST ₹{sgst.toFixed(2)}
+                          Sub ₹{sub.toFixed(2)}{tax > 0 ? ` • CGST ₹${cgst.toFixed(2)} • SGST ₹${sgst.toFixed(2)}` : ''}
                         </Text>
                         <Text style={{ fontSize: 13, fontWeight: '900', color: '#0f172a' }}>
                           ₹{tot.toFixed(2)}
@@ -345,6 +385,21 @@ export default function AdminDashboard({ onNavigateTab }: AdminDashboardProps) {
                   </View>
 
                   <View style={styles.actionButtonsRow}>
+                    {order.sessionId && order.sessionStatus !== 'CLOSED' && order.status !== 'CANCELLED' && (
+                      <TouchableOpacity
+                        style={[styles.actionBtn, { backgroundColor: colors.primarySoft, borderWidth: 1, borderColor: colors.primary }]}
+                        onPress={() =>
+                          setManualOrderTarget({
+                            tableNumber: order.isCounter ? 'Counter' : order.tableNumber,
+                            sessionId: order.sessionId || null,
+                          })
+                        }
+                        activeOpacity={0.8}
+                      >
+                        <Text style={[styles.actionBtnText, { color: colors.primaryText }]}>+ Add</Text>
+                      </TouchableOpacity>
+                    )}
+
                     {order.status === 'PLACED' && (
                       <TouchableOpacity
                         style={[styles.actionBtn, { backgroundColor: '#2563eb' }]}

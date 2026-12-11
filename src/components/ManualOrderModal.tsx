@@ -23,10 +23,30 @@ interface ManualOrderModalProps {
   onOrderCreated: () => void;
   mode?: 'admin' | 'waiter';
   defaultTableNumber?: string;
+  defaultSessionId?: string | null;
 }
 
 const roundMoney = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const formatMoney = (n: number) => `₹${roundMoney(n).toFixed(2)}`;
+
+function buildPreviousQtyMap(orders: any[] = [], menuItems: any[] = []): Record<string, number> {
+  const byId: Record<string, number> = {};
+  for (const o of orders) {
+    if (o.status === 'CANCELLED') continue;
+    for (const it of o.items || []) {
+      const rawId = typeof it.menuItemId === 'object' ? it.menuItemId?._id : it.menuItemId;
+      let targetId = rawId ? String(rawId) : '';
+      if (!targetId && it.nameSnapshot) {
+        const matched = menuItems.find((m: any) => m.name === it.nameSnapshot);
+        if (matched) targetId = String(matched._id);
+      }
+      if (targetId) {
+        byId[targetId] = (byId[targetId] || 0) + Number(it.qty || 1);
+      }
+    }
+  }
+  return byId;
+}
 
 export default function ManualOrderModal({
   visible,
@@ -34,13 +54,16 @@ export default function ManualOrderModal({
   onOrderCreated,
   mode = 'admin',
   defaultTableNumber = '',
+  defaultSessionId = null,
 }: ManualOrderModalProps) {
   const { colors } = useAppTheme();
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [categories, setCategories] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [tables, setTables] = useState<any[]>([]);
-  const [taxSettings, setTaxSettings] = useState<{ cgstRate?: number; sgstRate?: number; taxRate?: number }>({
+  const [activeCounters, setActiveCounters] = useState<any[]>([]);
+  const [taxSettings, setTaxSettings] = useState<{ gstEnabled?: boolean; cgstRate?: number; sgstRate?: number; taxRate?: number }>({
+    gstEnabled: false,
     cgstRate: 2.5,
     sgstRate: 2.5,
     taxRate: 5,
@@ -48,6 +71,7 @@ export default function ManualOrderModal({
 
   const [step, setStep] = useState<'pick' | 'review'>('pick');
   const [tableNumber, setTableNumber] = useState(defaultTableNumber);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(defaultSessionId || null);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('ALL');
   const [cart, setCart] = useState<Record<string, number>>({});
@@ -67,17 +91,24 @@ export default function ManualOrderModal({
         setCategories(data.categories || []);
         setItems((data.items || []).filter((i: any) => i.isAvailable !== false));
         const fetchedTables = data.tables || [];
+        setActiveCounters(data.activeCounters || []);
         if (data.settings) {
           setTaxSettings(data.settings);
         }
         setTables(fetchedTables);
-        if (defaultTableNumber) {
+        if (defaultSessionId) {
+          setTableNumber(defaultTableNumber || 'Counter');
+          setSelectedSessionId(defaultSessionId);
+        } else if (defaultTableNumber) {
           setTableNumber(defaultTableNumber);
+          setSelectedSessionId(null);
         } else if (fetchedTables.length > 0) {
           const firstFree = fetchedTables.find((t: any) => t.status === 'FREE');
           setTableNumber(firstFree?.number || fetchedTables[0].number);
+          setSelectedSessionId(null);
         } else {
           setTableNumber('Counter');
+          setSelectedSessionId(null);
         }
       } catch {
         showToast('Failed to load menu for manual order', 'error');
@@ -87,7 +118,7 @@ export default function ManualOrderModal({
     };
 
     loadCatalog();
-  }, [visible, mode, defaultTableNumber]);
+  }, [visible, mode, defaultTableNumber, defaultSessionId]);
 
   const updateCart = (id: string, delta: number) => {
     setCart((prev) => {
@@ -102,16 +133,29 @@ export default function ManualOrderModal({
     });
   };
 
-  const filteredItems = items.filter((item) => {
-    const catId = typeof item.categoryId === 'object' ? item.categoryId?._id : item.categoryId;
-    const matchCat = activeCategory === 'ALL' || catId === activeCategory;
-    const matchSearch = item.name?.toLowerCase().includes(search.toLowerCase());
-    return matchCat && matchSearch;
-  });
-
   const cartEntries = Object.entries(cart);
   const totalQty = cartEntries.reduce((sum, [, qty]) => sum + qty, 0);
   const selectedTableObj = tables.find((t) => t.number === tableNumber);
+  const selectedCounterObj = activeCounters.find((c) => c.sessionId === selectedSessionId);
+  const existingSession = selectedSessionId
+    ? selectedCounterObj || tables.find((t) => String(t.sessionId) === String(selectedSessionId))
+    : tableNumber.toLowerCase() !== 'counter' && selectedTableObj?.status !== 'FREE'
+    ? selectedTableObj
+    : null;
+  const previousQtyMap = buildPreviousQtyMap(existingSession?.orders || [], items);
+
+  const filteredItems = items
+    .filter((item) => {
+      const catId = typeof item.categoryId === 'object' ? item.categoryId?._id : item.categoryId;
+      const matchCat = activeCategory === 'ALL' || catId === activeCategory;
+      const matchSearch = item.name?.toLowerCase().includes(search.toLowerCase());
+      return matchCat && matchSearch;
+    })
+    .sort((a, b) => {
+      const aPinned = (cart[a._id] || 0) > 0 || (previousQtyMap[a._id] || 0) > 0 ? 0 : 1;
+      const bPinned = (cart[b._id] || 0) > 0 || (previousQtyMap[b._id] || 0) > 0 ? 0 : 1;
+      return aPinned - bPinned;
+    });
 
   const subtotal = roundMoney(
     cartEntries.reduce((sum, [id, qty]) => {
@@ -119,8 +163,12 @@ export default function ManualOrderModal({
       return sum + (item ? Number(item.price || 0) * qty : 0);
     }, 0)
   );
-  const cgstRate = Number(taxSettings?.cgstRate ?? (taxSettings?.taxRate ? taxSettings.taxRate / 2 : 0));
-  const sgstRate = Number(taxSettings?.sgstRate ?? (taxSettings?.taxRate ? taxSettings.taxRate / 2 : 0));
+  const gstEnabled = Boolean(
+    taxSettings?.gstEnabled ??
+      ((Number(taxSettings?.cgstRate ?? 0) + Number(taxSettings?.sgstRate ?? 0)) > 0)
+  );
+  const cgstRate = gstEnabled ? Number(taxSettings?.cgstRate ?? (taxSettings?.taxRate ? taxSettings.taxRate / 2 : 0)) : 0;
+  const sgstRate = gstEnabled ? Number(taxSettings?.sgstRate ?? (taxSettings?.taxRate ? taxSettings.taxRate / 2 : 0)) : 0;
   const cgst = roundMoney((subtotal * cgstRate) / 100);
   const sgst = roundMoney((subtotal * sgstRate) / 100);
   const tax = roundMoney(cgst + sgst);
@@ -140,6 +188,7 @@ export default function ManualOrderModal({
     try {
       const payload = {
         tableNumber: tableNumber.trim(),
+        ...(selectedSessionId ? { sessionId: selectedSessionId } : {}),
         ...(orderNote.trim() ? { note: orderNote.trim() } : {}),
         items: cartEntries.map(([menuItemId, qty]) => {
           const cleanNote = itemNotes[menuItemId]?.trim();
@@ -186,8 +235,12 @@ export default function ManualOrderModal({
               {step === 'pick' ? 'New Order' : 'Review & Notes'}
             </Text>
             <Text style={[styles.subtitle, { color: colors.textMuted }]}>
-              {tableNumber.toLowerCase() === 'counter'
-                ? 'Counter / Parcel'
+              {selectedCounterObj
+                ? `Adding to ${selectedCounterObj.label}`
+                : selectedSessionId
+                ? `Adding items to ${tableNumber.toLowerCase() === 'counter' ? 'Counter' : `Table ${tableNumber}`}`
+                : tableNumber.toLowerCase() === 'counter'
+                ? 'New Counter / Parcel Token'
                 : `Table ${tableNumber}${selectedTableObj ? (selectedTableObj.status === 'FREE' ? ' • Free' : ' • Filled') : ''}`}
             </Text>
           </View>
@@ -206,7 +259,7 @@ export default function ManualOrderModal({
             <View style={[styles.tableBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7, paddingHorizontal: 14 }}>
                 {tables.map((t) => {
-                  const selected = tableNumber === t.number;
+                  const selected = !selectedSessionId && tableNumber === t.number;
                   const isFree = t.status === 'FREE';
                   const isBill = t.status === 'BILL_PENDING';
                   const chipBg = selected
@@ -235,7 +288,10 @@ export default function ManualOrderModal({
                   return (
                     <TouchableOpacity
                       key={t._id}
-                      onPress={() => setTableNumber(t.number)}
+                      onPress={() => {
+                        setTableNumber(t.number);
+                        setSelectedSessionId(null);
+                      }}
                       style={[styles.tableChip, { backgroundColor: chipBg, borderColor: chipBorder }]}
                       activeOpacity={0.8}
                     >
@@ -247,24 +303,55 @@ export default function ManualOrderModal({
                   );
                 })}
                 <TouchableOpacity
-                  onPress={() => setTableNumber('Counter')}
+                  onPress={() => {
+                    setTableNumber('Counter');
+                    setSelectedSessionId(null);
+                  }}
                   style={[
                     styles.tableChip,
                     {
-                      backgroundColor: tableNumber.toLowerCase() === 'counter' ? '#d97706' : colors.surfaceAlt,
-                      borderColor: tableNumber.toLowerCase() === 'counter' ? '#d97706' : colors.border,
+                      backgroundColor: tableNumber.toLowerCase() === 'counter' && !selectedSessionId ? '#d97706' : colors.surfaceAlt,
+                      borderColor: tableNumber.toLowerCase() === 'counter' && !selectedSessionId ? '#d97706' : colors.border,
                     },
                   ]}
                 >
                   <Text
                     style={[
                       styles.tableChipText,
-                      { color: tableNumber.toLowerCase() === 'counter' ? '#fff' : colors.text },
+                      { color: tableNumber.toLowerCase() === 'counter' && !selectedSessionId ? '#fff' : colors.text },
                     ]}
                   >
-                    Counter
+                    + New Counter
                   </Text>
                 </TouchableOpacity>
+                {activeCounters.map((c) => {
+                  const selected = selectedSessionId === c.sessionId;
+                  return (
+                    <TouchableOpacity
+                      key={c.sessionId}
+                      onPress={() => {
+                        setTableNumber('Counter');
+                        setSelectedSessionId(c.sessionId);
+                      }}
+                      style={[
+                        styles.tableChip,
+                        {
+                          backgroundColor: selected ? colors.primary : '#fff7ed',
+                          borderColor: selected ? colors.primary : '#fdba74',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.tableChipText,
+                          { color: selected ? '#fff' : '#c2410c' },
+                        ]}
+                      >
+                        {c.label} • ₹{Number(c.sessionTotal || 0).toFixed(0)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </ScrollView>
             </View>
 
@@ -324,14 +411,15 @@ export default function ManualOrderModal({
               <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12, gap: 9, paddingBottom: 90 }}>
                 {filteredItems.map((item) => {
                   const qty = cart[item._id] || 0;
+                  const prevQty = previousQtyMap[item._id] || 0;
                   return (
                     <View
                       key={item._id}
                       style={[
                         styles.itemCard,
                         {
-                          backgroundColor: colors.surface,
-                          borderColor: qty > 0 ? colors.primary : colors.border,
+                          backgroundColor: prevQty > 0 && qty === 0 ? '#fffbeb' : colors.surface,
+                          borderColor: qty > 0 ? colors.primary : prevQty > 0 ? '#f59e0b' : colors.border,
                         },
                       ]}
                     >
@@ -355,7 +443,16 @@ export default function ManualOrderModal({
                             {item.name}
                           </Text>
                         </View>
-                        <Text style={[styles.itemPrice, { color: colors.textMuted }]}>₹{item.price}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                          <Text style={[styles.itemPrice, { color: colors.textMuted, marginTop: 0 }]}>₹{item.price}</Text>
+                          {prevQty > 0 && (
+                            <View style={{ backgroundColor: '#fef3c7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#b45309' }}>
+                                Ordered {prevQty}×
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                       </View>
 
                       {qty > 0 ? (
@@ -401,7 +498,13 @@ export default function ManualOrderModal({
                       {totalQty} ITEM{totalQty > 1 ? 'S' : ''} • {formatMoney(grandTotal)}
                     </Text>
                     <Text style={styles.floatingSub} numberOfLines={1}>
-                      {tableNumber.toLowerCase() === 'counter' ? 'Counter' : `Table ${tableNumber}`} • Sub ₹{subtotal.toFixed(0)}{tax > 0 ? ` + GST ₹${tax.toFixed(2)}` : ''}
+                      {selectedCounterObj
+                        ? selectedCounterObj.label
+                        : selectedSessionId
+                        ? (tableNumber.toLowerCase() === 'counter' ? 'Counter' : `Table ${tableNumber}`)
+                        : tableNumber.toLowerCase() === 'counter'
+                        ? 'New Counter Token'
+                        : `Table ${tableNumber}`} • Sub ₹{subtotal.toFixed(0)}{tax > 0 ? ` + GST ₹${tax.toFixed(2)}` : ''}
                     </Text>
                   </View>
                   <View style={styles.floatingAction}>
@@ -474,14 +577,18 @@ export default function ManualOrderModal({
                   <Text style={[styles.priceLabel, { color: colors.textMuted }]}>Items Subtotal ({totalQty})</Text>
                   <Text style={[styles.priceValue, { color: colors.text }]}>{formatMoney(subtotal)}</Text>
                 </View>
-                <View style={styles.priceRow}>
-                  <Text style={[styles.priceLabel, { color: colors.textMuted }]}>CGST ({cgstRate}%)</Text>
-                  <Text style={[styles.priceValue, { color: colors.text }]}>{formatMoney(cgst)}</Text>
-                </View>
-                <View style={styles.priceRow}>
-                  <Text style={[styles.priceLabel, { color: colors.textMuted }]}>SGST ({sgstRate}%)</Text>
-                  <Text style={[styles.priceValue, { color: colors.text }]}>{formatMoney(sgst)}</Text>
-                </View>
+                {tax > 0 && (
+                  <>
+                    <View style={styles.priceRow}>
+                      <Text style={[styles.priceLabel, { color: colors.textMuted }]}>CGST ({cgstRate}%)</Text>
+                      <Text style={[styles.priceValue, { color: colors.text }]}>{formatMoney(cgst)}</Text>
+                    </View>
+                    <View style={styles.priceRow}>
+                      <Text style={[styles.priceLabel, { color: colors.textMuted }]}>SGST ({sgstRate}%)</Text>
+                      <Text style={[styles.priceValue, { color: colors.text }]}>{formatMoney(sgst)}</Text>
+                    </View>
+                  </>
+                )}
                 <View style={[styles.priceDivider, { backgroundColor: colors.border }]} />
                 <View style={styles.priceRow}>
                   <Text style={[styles.priceTotalLabel, { color: colors.text }]}>Grand Total</Text>

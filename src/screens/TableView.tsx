@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  RefreshControl, ActivityIndicator, Modal, TextInput, Vibration, Alert
+  RefreshControl, ActivityIndicator, Modal, TextInput, Vibration, Alert, AppState
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { io, Socket } from 'socket.io-client';
@@ -36,9 +36,12 @@ interface TableOrder {
 
 interface LiveTable {
   _id: string;
+  tableId?: string;
   number: string;
   name: string;
   capacity: number;
+  isCounter?: boolean;
+  token?: string | null;
   status: 'FREE' | 'OCCUPIED' | 'BILL_PENDING';
   sessionId: string | null;
   sessionTotal?: number;
@@ -113,7 +116,10 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
   const [savingTable, setSavingTable] = useState(false);
 
   // Manual order & settle modal for selected table
-  const [manualOrderTable, setManualOrderTable] = useState<string | null>(null);
+  const [manualOrderTarget, setManualOrderTarget] = useState<{
+    tableNumber: string;
+    sessionId?: string | null;
+  } | null>(null);
   const [settleTarget, setSettleTarget] = useState<{
     sessionId: string;
     tableNumber: string;
@@ -155,13 +161,21 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
 
     socket.on('kitchen:newOrder', (order: any) => {
       Vibration.vibrate([0, 220, 100, 220]);
-      showToast(`🔔 New order on Table ${order?.tableId?.number ?? ''}`, 'success');
+      const isCounter = Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')));
+      const label = isCounter
+        ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+        : `Table ${order?.tableId?.number ?? ''}`;
+      showToast(`🔔 New order on ${label}`, 'success');
       fetchTables();
     });
 
     socket.on('waiter:orderReady', (order: any) => {
       Vibration.vibrate([0, 200, 100, 200]);
-      showToast(`🍽️ Table ${order?.tableId?.number ?? ''} order READY!`, 'info');
+      const isCounter = Boolean(order?.sessionId?.isCounter || /^(counter|takeaway|parcel)$/i.test(String(order?.tableId?.number || '')));
+      const label = isCounter
+        ? (order?.sessionId?.token ? `Counter ${order.sessionId.token}` : 'Counter / Parcel')
+        : `Table ${order?.tableId?.number ?? ''}`;
+      showToast(`🍽️ ${label} order READY!`, 'info');
       fetchTables();
     });
 
@@ -176,9 +190,17 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
     socket.on('waiter:orderServed', fetchTables);
     socket.on('waiter:billSettled', fetchTables);
 
-    const interval = setInterval(fetchTables, 25000);
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') fetchTables();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active' && !socket.connected) {
+        fetchTables();
+      }
+    }, 30000);
     return () => {
       socket.disconnect();
+      appSub.remove();
       clearInterval(interval);
     };
   }, [fetchTables]);
@@ -246,7 +268,7 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
     setSelectedTableId(null);
     setSettleTarget({
       sessionId: table.sessionId,
-      tableNumber: table.number,
+      tableNumber: table.isCounter ? (table.name || table.number) : table.number,
       subtotal: sSub,
       cgst: sCgst,
       sgst: sSgst,
@@ -255,7 +277,8 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
   };
 
   const selectedTable = tables.find(t => t._id === selectedTableId) || null;
-  const freeCount     = tables.filter(t => t.status === 'FREE').length;
+  const diningTables = tables.filter(t => !t.isCounter);
+  const freeCount     = diningTables.filter(t => t.status === 'FREE').length;
   const occupiedCount = tables.filter(t => t.status === 'OCCUPIED').length;
   const billCount     = tables.filter(t => t.status === 'BILL_PENDING').length;
 
@@ -270,9 +293,10 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ManualOrderModal
-        visible={manualOrderTable !== null}
-        defaultTableNumber={manualOrderTable || undefined}
-        onClose={() => setManualOrderTable(null)}
+        visible={manualOrderTarget !== null}
+        defaultTableNumber={manualOrderTarget?.tableNumber || undefined}
+        defaultSessionId={manualOrderTarget?.sessionId || null}
+        onClose={() => setManualOrderTarget(null)}
         onOrderCreated={fetchTables}
         mode={mode}
       />
@@ -362,9 +386,11 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
               activeOpacity={0.82}
             >
               <View style={styles.tableCardTop}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <View style={[styles.statusDot, { backgroundColor: cfg.dot }]} />
-                  <Text style={styles.tableNum}>Table {table.number}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                  <View style={[styles.statusDot, { backgroundColor: table.isCounter && table.status === 'OCCUPIED' ? '#d97706' : cfg.dot }]} />
+                  <Text style={styles.tableNum} numberOfLines={1}>
+                    {table.isCounter ? (table.name || table.number) : `Table ${table.number}`}
+                  </Text>
                 </View>
                 {table.status !== 'FREE' && table.openedAt ? (
                   <Text style={[styles.waitBadge, urgent && styles.waitBadgeUrgent]}>
@@ -422,10 +448,10 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
                 <View style={styles.modalHeader}>
                   <View>
                     <Text style={[styles.modalTitle, { color: colors.text }]}>
-                      Table {selectedTable.number}
+                      {selectedTable.isCounter ? (selectedTable.name || selectedTable.number) : `Table ${selectedTable.number}`}
                     </Text>
                     <Text style={[styles.modalStatus, { color: cfg.dot }]}>
-                      {cfg.label} • {selectedTable.capacity} Seats
+                      {cfg.label} • {selectedTable.isCounter ? 'Walk-in / Parcel' : `${selectedTable.capacity} Seats`}
                       {selectedTable.openedAt ? ` • Open ${timeOpen(selectedTable.openedAt)}` : ''}
                     </Text>
                   </View>
@@ -492,7 +518,7 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
                                 return (
                                   <View style={{ marginTop: 4, paddingTop: 5, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <Text style={{ fontSize: 10.5, color: colors.textMuted, fontWeight: '600' }}>
-                                      Sub ₹{sub.toFixed(2)} • CGST ₹{cgst.toFixed(2)} • SGST ₹{sgst.toFixed(2)}
+                                      Sub ₹{sub.toFixed(2)}{tax > 0 ? ` • CGST ₹${cgst.toFixed(2)} • SGST ₹${sgst.toFixed(2)}` : ''}
                                     </Text>
                                     <Text style={{ fontSize: 12, fontWeight: '900', color: colors.text }}>
                                       ₹{tot.toFixed(2)}
@@ -545,7 +571,10 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
                     <View style={{ backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 10, marginTop: 8, gap: 3 }}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                         <Text style={{ fontSize: 11, fontWeight: '600', color: colors.textMuted }}>Table Bill Breakdown</Text>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>Sub ₹{sSub.toFixed(2)} + CGST ₹{sCgst.toFixed(2)} + SGST ₹{sSgst.toFixed(2)}</Text>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textMuted }}>
+                          Sub ₹{sSub.toFixed(2)}
+                          {(sCgst + sSgst) > 0 ? ` + CGST ₹${sCgst.toFixed(2)} + SGST ₹${sSgst.toFixed(2)}` : ''}
+                        </Text>
                       </View>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Text style={{ fontSize: 13, fontWeight: '900', color: colors.text }}>Session Total</Text>
@@ -560,9 +589,10 @@ export default function TableView({ mode = 'admin' }: { mode?: 'admin' | 'waiter
                   <TouchableOpacity
                     style={[styles.sheetActionBtn, { backgroundColor: colors.primary }]}
                     onPress={() => {
-                      const num = selectedTable.number;
+                      const num = selectedTable.isCounter ? 'Counter' : selectedTable.number;
+                      const sid = selectedTable.isCounter ? selectedTable.sessionId : null;
                       setSelectedTableId(null);
-                      setManualOrderTable(num);
+                      setManualOrderTarget({ tableNumber: num, sessionId: sid });
                     }}
                   >
                     <Feather name="plus" size={16} color="#fff" />

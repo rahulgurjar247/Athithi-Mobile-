@@ -21,6 +21,9 @@ interface OrderItem {
 
 interface Order {
   _id: string;
+  sessionId?: string;
+  sessionStatus?: string | null;
+  isCounter?: boolean;
   tableNumber: string;
   tableName: string;
   status: OrderStatus;
@@ -78,7 +81,10 @@ function timeAgo(dateStr: string) {
 export default function OrdersManager() {
   const { colors } = useAppTheme();
   const [orders, setOrders] = useState<Order[]>([]);
-  const [manualOrderOpen, setManualOrderOpen] = useState(false);
+  const [manualOrderTarget, setManualOrderTarget] = useState<{
+    tableNumber?: string;
+    sessionId?: string | null;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [dateTab, setDateTab] = useState<'today' | 'yesterday' | 'all'>('today');
@@ -165,6 +171,7 @@ export default function OrdersManager() {
     const sc = STATUS_CONFIG[order.status];
     const action = NEXT_STATUS[order.status];
     const canCancel = ['PLACED', 'ACCEPTED'].includes(order.status);
+    const canAddItems = Boolean(order.sessionId && order.sessionStatus !== 'CLOSED' && order.status !== 'CANCELLED');
     const isClosed = ['SERVED', 'CANCELLED'].includes(order.status);
     const itemCount = order.items.reduce((sum, item) => sum + (item.qty || 1), 0);
 
@@ -231,7 +238,7 @@ export default function OrdersManager() {
               <View style={{ marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border, gap: 2 }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                   <Text style={{ fontSize: 11, color: colors.textMuted }}>
-                    Sub ₹{sub.toFixed(2)} • CGST ₹{cgst.toFixed(2)} • SGST ₹{sgst.toFixed(2)}
+                    Sub ₹{sub.toFixed(2)}{tax > 0 ? ` • CGST ₹${cgst.toFixed(2)} • SGST ₹${sgst.toFixed(2)}` : ''}
                   </Text>
                   <Text style={{ fontSize: 12, fontWeight: '900', color: colors.text }}>
                     ₹{tot.toFixed(2)}
@@ -248,6 +255,19 @@ export default function OrdersManager() {
             {itemCount} {itemCount === 1 ? 'item' : 'items'}
           </Text>
           <View style={styles.actionRow}>
+            {canAddItems && (
+              <TouchableOpacity
+                style={[styles.addItemsBtn, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
+                onPress={() =>
+                  setManualOrderTarget({
+                    tableNumber: order.isCounter ? 'Counter' : order.tableNumber,
+                    sessionId: order.sessionId || null,
+                  })
+                }
+              >
+                <Text style={[styles.addItemsBtnText, { color: colors.primaryText }]}>+ Add</Text>
+              </TouchableOpacity>
+            )}
             {canCancel && (
               <TouchableOpacity
                 style={styles.cancelBtn}
@@ -273,8 +293,10 @@ export default function OrdersManager() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       <ManualOrderModal
-        visible={manualOrderOpen}
-        onClose={() => setManualOrderOpen(false)}
+        visible={manualOrderTarget !== null}
+        defaultTableNumber={manualOrderTarget?.tableNumber}
+        defaultSessionId={manualOrderTarget?.sessionId || null}
+        onClose={() => setManualOrderTarget(null)}
         onOrderCreated={() => fetchOrders(dateTab, statusFilter, search)}
         mode="admin"
       />
@@ -316,7 +338,7 @@ export default function OrdersManager() {
           </View>
 
           <TouchableOpacity
-            onPress={() => setManualOrderOpen(true)}
+            onPress={() => setManualOrderTarget({ tableNumber: '', sessionId: null })}
             style={[styles.newOrderBtn, { backgroundColor: colors.primary }]}
             activeOpacity={0.85}
           >
@@ -478,6 +500,8 @@ const styles = StyleSheet.create({
   cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   itemCountText: { fontSize: 12, fontWeight: '700' },
   actionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  addItemsBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
+  addItemsBtnText: { fontSize: 11, fontWeight: '800' },
   cancelBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#fef2f2' },
   cancelBtnText: { color: '#b91c1c', fontSize: 11, fontWeight: '800' },
   actionBtn: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 9 },
